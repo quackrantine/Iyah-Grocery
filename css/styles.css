@@ -797,19 +797,72 @@ summary:focus-visible {
   background: var(--surface-2);
 }
 
+.price-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
 .price-input {
-  display: block;
-  width: 100%;
-  height: 60px;
-  padding: 0 8px;
-  border: 0;
-  background: transparent;
-  font-size: 38px;
+  flex: 1;
+  min-width: 0;
+  height: 56px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 30px;
   font-weight: 800;
-  letter-spacing: -0.02em;
-  text-align: center;
+  letter-spacing: -0.01em;
+  text-align: left;
   outline: none;
   font-variant-numeric: tabular-nums;
+}
+
+.price-input:focus {
+  border-color: var(--green);
+}
+
+.unit-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.unit-chip-select {
+  max-width: 96px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.unit-chip svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.unit-chip:focus-within {
+  border-color: var(--green);
 }
 
 .steps {
@@ -833,11 +886,38 @@ summary:focus-visible {
   background: var(--green-soft);
 }
 
-.source-note {
+.estimate-note {
   margin: 8px 2px 0;
   font-size: 12.5px;
   color: var(--muted);
-  text-align: center;
+}
+
+.estimate-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+
+.estimate-summary::-webkit-details-marker {
+  display: none;
+}
+
+.estimate-summary svg {
+  width: 14px;
+  height: 14px;
+}
+
+.estimate-note[open] .estimate-summary {
+  color: var(--ink);
+}
+
+.estimate-detail {
+  margin: 6px 0 0;
+  line-height: 1.45;
+  color: var(--muted);
 }
 
 .qty-block {
@@ -893,30 +973,6 @@ summary:focus-visible {
 
 .qty-input:focus {
   border-color: var(--green);
-}
-
-.qty-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.qty-preset {
-  min-height: 38px;
-  padding: 0 13px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  font-size: 13px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.qty-preset.on {
-  border-color: var(--green);
-  background: var(--green-soft);
-  color: var(--green-ink);
 }
 
 .line-total {

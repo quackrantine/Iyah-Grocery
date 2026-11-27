@@ -2,7 +2,7 @@
  * Offline app shell.
  * Bump CACHE_VERSION whenever a shell file changes, or installed phones keep old files.
  */
-const CACHE_VERSION = 'grocery-v12';
+const CACHE_VERSION = 'grocery-v22';
 const SHELL = [
   './',
   './index.html',

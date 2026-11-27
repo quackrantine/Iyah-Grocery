@@ -381,3 +381,238 @@ test('frequentSuggestions ranks frequent same-store items and excludes on-list k
   assert.equal(results[0].price, 10);
   assert.equal(results[0].source.type, 'store');
 });
+
+test('parsePrice and formatPeso keep extra decimals for per-gram prices', () => {
+  assert.equal(core.parsePrice('0.099', 3), 0.099);
+  assert.equal(core.parsePrice('0.099'), 0.1);
+  assert.equal(core.formatPeso(0.099, 3), '₱0.099');
+  assert.equal(core.formatPeso(0.099), '₱0.10');
+  assert.equal(core.formatPeso(0.11, 3), '₱0.11');
+});
+
+test('weight helpers support per-100g pricing', () => {
+  assert.equal(core.weightGramsPerUnit('100g'), 100);
+  assert.equal(core.isWeightUnit('100g'), true);
+
+  // ₱120/kg is ₱12 per 100 g, and back.
+  assert.equal(core.convertPriceUnit(120, 'kg', '100g'), 12);
+  assert.equal(core.convertPriceUnit(12, '100g', 'kg'), 120);
+
+  // 0.5 kg is five 100 g units.
+  assert.equal(core.convertQtyUnit(0.5, 'kg', '100g'), 5);
+  assert.equal(core.convertQtyUnit(5, '100g', 'kg'), 0.5);
+});
+
+test('weight helpers detect units and convert kg <-> grams', () => {
+  assert.equal(core.isWeightUnit('kg'), true);
+  assert.equal(core.isWeightUnit('grams'), true);
+  assert.equal(core.isWeightUnit('pc'), false);
+  assert.equal(core.isWeightUnit(null), false);
+
+  // ₱110 per kg is ₱0.11 per gram, and back.
+  assert.equal(core.convertPriceUnit(110, 'kg', 'g'), 0.11);
+  assert.equal(core.convertPriceUnit(0.11, 'g', 'kg'), 110);
+  assert.equal(core.convertPriceUnit(99, 'kg', 'g'), 0.099);
+  assert.equal(core.convertPriceUnit(0.099, 'g', 'kg'), 99);
+
+  // 1 kg is 1,000 g; 500 g is 0.5 kg.
+  assert.equal(core.convertQtyUnit(1, 'kg', 'g'), 1000);
+  assert.equal(core.convertQtyUnit(500, 'g', 'kg'), 0.5);
+  assert.equal(core.convertQtyUnit(250, 'g', 'g'), 250);
+});
+
+test('unitBasisFor and estimateFor isolate per-piece and weight history', () => {
+  assert.equal(core.unitBasisFor('kg', null), 'weight');
+  assert.equal(core.unitBasisFor('kg', 'g'), 'weight');
+  assert.equal(core.unitBasisFor('kg', 'pc'), 'pc');
+  assert.equal(core.unitBasisFor('pc', null), 'pc');
+  assert.equal(core.unitBasisFor('pack', null), null);
+
+  const daItems = [
+    { name: 'Bananas (lakatan)', aliases: ['banana', 'bananas'], unit: 'kg', low: 60, high: 90 },
+  ];
+  const history = [
+    { name: 'Bananas (lakatan)', key: 'bananas lakatan', storeId: 'sm', price: 12, unitBasis: 'pc', at: NOW - 1000 },
+    { name: 'Bananas (lakatan)', key: 'bananas lakatan', storeId: 'sm', price: 85, unitBasis: 'weight', at: NOW - 2000 },
+  ];
+
+  // Weight lookup gets ₱85/kg, ignoring the newer ₱12/pc entry.
+  const weightEst = core.estimateFor({
+    name: 'Bananas (lakatan)',
+    storeId: 'sm',
+    history,
+    catalogItems: daItems,
+    unitBasis: 'weight',
+  });
+  assert.equal(weightEst.price, 85);
+  assert.equal(weightEst.source.type, 'store');
+
+  // Piece lookup gets ₱12/pc, ignoring the ₱85/kg entry.
+  const pieceEst = core.estimateFor({
+    name: 'Bananas (lakatan)',
+    storeId: 'sm',
+    history,
+    catalogItems: daItems,
+    unitBasis: 'pc',
+  });
+  assert.equal(pieceEst.price, 12);
+  assert.equal(pieceEst.source.type, 'store');
+
+  // Without piece history, switching a weight item to pc does not fall back to the ₱90/kg DA price.
+  const noPieceHistory = core.estimateFor({
+    name: 'banana',
+    storeId: 'sm',
+    history: [],
+    catalogItems: daItems,
+    unitBasis: 'pc',
+  });
+  assert.equal(noPieceHistory.price, null);
+  assert.equal(noPieceHistory.source, null);
+});
+
+test('estimateFor does not reuse a pack price for a piece or weight basis', () => {
+  const packItems = [
+    { name: 'Hotdogs (per pack)', aliases: ['hotdog'], unit: 'pack', price: 190 },
+  ];
+
+  // A plain lookup still returns the pack price.
+  assert.equal(
+    core.estimateFor({ name: 'hotdog', catalogItems: packItems }).price,
+    190
+  );
+
+  // Asking for per-piece or per-kg must not reinterpret the pack price.
+  assert.equal(
+    core.estimateFor({ name: 'hotdog', catalogItems: packItems, unitBasis: 'pc' }).price,
+    null
+  );
+  assert.equal(
+    core.estimateFor({ name: 'hotdog', catalogItems: packItems, unitBasis: 'weight' }).price,
+    null
+  );
+
+  // Same rule when the basis comes from unit/priceUnit instead of unitBasis.
+  assert.equal(
+    core.estimateFor({ name: 'hotdog', catalogItems: packItems, priceUnit: 'pc' }).price,
+    null
+  );
+  assert.equal(
+    core.estimateFor({ name: 'hotdog', catalogItems: packItems, unit: 'kg' }).price,
+    null
+  );
+});
+
+test('estimateFor keeps pack and per-piece history separate', () => {
+  const packItems = [
+    { name: 'Hotdogs (per pack)', aliases: ['hotdog'], unit: 'pack', price: 190 },
+  ];
+  const history = [
+    { name: 'hotdog', key: 'hotdog', storeId: 'sm', price: 9, unitBasis: 'pc', at: NOW - 1000 },
+    { name: 'hotdog', key: 'hotdog', storeId: 'sm', price: 180, unitBasis: null, at: NOW - 2000 },
+  ];
+
+  // The pack lookup ignores the newer per-piece point.
+  assert.equal(
+    core.estimateFor({
+      name: 'hotdog',
+      storeId: 'sm',
+      history,
+      catalogItems: packItems,
+      unitBasis: 'base',
+    }).price,
+    180
+  );
+
+  // The piece lookup ignores the pack point.
+  assert.equal(
+    core.estimateFor({
+      name: 'hotdog',
+      storeId: 'sm',
+      history,
+      catalogItems: packItems,
+      unitBasis: 'pc',
+    }).price,
+    9
+  );
+
+  // A plain lookup (autocomplete) still prefers the most recent point.
+  assert.equal(
+    core.estimateFor({
+      name: 'hotdog',
+      storeId: 'sm',
+      history,
+      catalogItems: packItems,
+    }).price,
+    9
+  );
+});
+
+test('suggest previews the catalog basis when no unit hint is typed', () => {
+  const packItems = [
+    { name: 'Hotdogs (per pack)', aliases: ['hotdog'], unit: 'pack', price: 190 },
+  ];
+  const history = [
+    { name: 'hotdog', key: 'hotdog', storeId: 'sm', price: 9, unitBasis: 'pc', at: NOW - 1000 },
+    { name: 'hotdog', key: 'hotdog', storeId: 'sm', price: 180, unitBasis: null, at: NOW - 2000 },
+  ];
+
+  // No hint: preview the catalog pack price, not the newer per-piece point.
+  const plain = core.suggest({
+    query: 'hotdog',
+    history,
+    daItems: packItems,
+    storeId: 'sm',
+    now: NOW,
+  });
+  assert.equal(plain[0].price, 180);
+
+  // An explicit per-piece hint previews the per-piece price.
+  const piece = core.suggest({
+    query: 'hotdog',
+    history,
+    daItems: packItems,
+    storeId: 'sm',
+    now: NOW,
+    unitBasis: 'pc',
+  });
+  assert.equal(piece[0].price, 9);
+});
+
+test('parseQuickAdd extracts piece hints and counts without breaking product names', () => {
+  // piece hints
+  let r = core.parseQuickAdd('banana pc');
+  assert.equal(r.name, 'banana'); assert.equal(r.qty, 1); assert.equal(r.priceUnit, 'pc'); assert.equal(r.pieceHint, true);
+
+  r = core.parseQuickAdd('bananas (pcs)');
+  assert.equal(r.name, 'bananas'); assert.equal(r.qty, 1); assert.equal(r.pieceHint, true);
+
+  r = core.parseQuickAdd('3 bananas');
+  assert.equal(r.name, 'bananas'); assert.equal(r.qty, 3); assert.equal(r.pieceHint, true);
+
+  r = core.parseQuickAdd('4x banana');
+  assert.equal(r.name, 'banana'); assert.equal(r.qty, 4); assert.equal(r.pieceHint, true);
+
+  r = core.parseQuickAdd('5 pcs tomatoes');
+  assert.equal(r.name, 'tomatoes'); assert.equal(r.qty, 5); assert.equal(r.pieceHint, true); assert.equal(r.explicitPiece, true);
+
+  // hyphenated product name should NOT be treated as a leading count
+  r = core.parseQuickAdd('3-in-1 coffee');
+  assert.equal(r.name, '3-in-1 coffee'); assert.equal(r.qty, 1); assert.equal(r.pieceHint, false);
+
+  // weight hint should not trip piece-count detection
+  r = core.parseQuickAdd('2 kg rice');
+  assert.equal(r.name, 'rice'); assert.equal(r.weightHint, 'kg');
+});
+
+test('produce switched to pc calculates integer piece line totals', () => {
+  const entries = [
+    { name: 'Bananas (lakatan)', unit: 'kg', priceUnit: 'pc', qty: 3, est: 12, checked: false },
+    { name: 'Tomatoes', unit: 'kg', priceUnit: 'kg', qty: 0.5, est: 70, checked: true, actual: 60 },
+  ];
+  assert.equal(core.entryLinePrice(entries[0]), 36);
+  assert.equal(core.entryLinePrice(entries[1]), 30);
+  const t = core.totals(entries);
+  assert.equal(t.actual, 30);
+  assert.equal(t.est, 36);
+  assert.equal(t.projected, 66);
+});

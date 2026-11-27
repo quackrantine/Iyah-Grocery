@@ -1,6 +1,6 @@
 # Progress log — Grocery Budget App
 
-Last updated: 2026-11-27 (Phase 1.5 polish & improvements)
+Last updated: 2026-11-27 (Phase 1.5 polish + edit sheet unit-chip redesign)
 
 This file is the handoff note. If the current AI runs out of context/limits, read this
 first, then `grocery-app-architecture.md` and `README.md`. Keep this file updated.
@@ -16,7 +16,7 @@ offline-first single-page app in this folder. It has no backend and no network c
 The native Kotlin/Compose/Room app has **not** been started.
 
 Phase 1.5 added:
-- Quantity/pack multipliers with a stepper and presets (eggs: 6 / dozen / tray 30).
+- Quantity/pack multipliers with a stepper and number box.
 - An expanded common-items catalog: 64 packaged/student/toiletry estimates, on top of
   32 DA raw goods.
 - Light mode as the default, dark mode as an optional Appearance setting.
@@ -27,10 +27,39 @@ Phase 1.5 added:
 
 Phase 1.5 polish & bug fixes (2026-11-27):
 - **Visibly stale prices (`isStale`)**: prices 30+ days old are flagged in `core.js`
-  and styled in amber/dashed chips in rows, autocomplete, and editor source notes.
+  and styled in amber/dashed chips in rows, autocomplete, and editor estimate details.
 - **Persistent meal-cost (`pack`) defaults**: `state.packs[key]` remembers
   `piecesPerPack`, `piecesPerMeal`, and `pricedPer` across trips and when copying
   items from past receipts.
+- **Price bases are isolated: weight, per piece, or native pack/can**: switching
+  bases never silently reinterprets a price: a ₱190 pack becomes an empty
+  per-piece/per-weight field instead of ₱190 each, and switching back restores the
+  saved native price/qty. Per-piece, per-kg/per-100g, and per-pack prices are stored
+  separately in history, so they never overwrite each other.
+  - `normalizePriceUnit(rawPriceUnit)` accepts `'kg'`, `'100g'`, and `'pc'`; legacy
+    `'g'` maps to `'100g'`.
+  - `canonicalWeightUnit(baseUnit)` defaults to `'kg'` for non-weight items switching to 100g/kg.
+  - `entryBasisFor(unit, priceUnit)` returns `'weight' | 'pc' | 'base'`; history points
+    use `unitBasis: 'weight' | 'pc' | null` (null = native pack/can).
+  - `estimateFor` accepts `unitBasis: 'weight' | 'pc' | 'base'` and never lets a
+    pack/can price leak into a piece/kg lookup (or vice versa). A bare name lookup with
+    no unit context still returns the DA price without a basis filter.
+  - `suggest`/`frequentSuggestions` preview the catalog item's natural basis when no
+    unit hint is typed, so a newer per-piece history point cannot masquerade as the
+    pack/kg price. A hint (`hotdog pc`, `500g mango`) overrides it.
+  - `parseQuickAdd` returns `{ name, qty, priceUnit, pieceHint, explicitPiece, weightHint }`;
+    handles weight hints (`mango g`, `500g mango`, `2 kg rice`) and piece hints
+    (`banana pc`, `3 bananas`, `4x banana`, `5 pcs tomatoes`); leaves hyphenated product
+    names (`3-in-1 coffee`) intact.
+- **Edit sheet redesign**: the price is a visible numeric field (tap to type) with one
+  tappable **unit chip** beside it. The chip offers **each**, **per kg**, **per 100g**,
+  and the item's native **per pack/can** unit. kg↔100g converts price and quantity
+  (₱110/kg ↔ ₱11/100g; 1 kg ↔ 10 × 100g). The chosen unit is remembered per item and
+  store in `state.units[storeId][key]`, and new adds use that memory. Quantity presets
+  were removed; the stepper, number box, and live line total under the quantity
+  remain. The source note is now a short **Estimate** row with an info tap that expands
+  the full source/age text. Legacy `priceUnit: 'g'` entries display as per 100g while
+  their canonical per-kg values stay unchanged.
 - **Editor name-change fix**: renaming an item in `openEditor` now live-refreshes
   unit labels, piece/pack basis, meal cost, and non-manual price estimates, and
   highlights the per-meal cost with `<strong>`.
@@ -46,15 +75,27 @@ Phase 1.5 polish & bug fixes (2026-11-27):
 - **Backup & storage resilience**: `sanitize()` normalizes `trips` and `packs`,
   `save()` surfaces storage errors via toast, and `exportBackup()` uses native
   `navigator.share` on supported phones before falling back to file download.
-- **Service worker & mobile accessibility**: `sw.js` bumped to `grocery-v12` and
+- **Service worker & mobile accessibility**: `sw.js` bumped to `grocery-v22` and
   wraps background network revalidation in `event.waitUntil(...)` synchronously;
   Android back button (`popstate`) closes active sheets/History, `#sheet` traps `Tab`
   focus and uses dynamic `aria-labelledby`, and `#app` sets `aria-hidden` when covered.
 
 What was verified (2026-11-27):
-- 23/23 pure-logic tests pass (`node --test tests/core.test.js`).
+- 32/32 pure-logic tests pass (`node --test tests/core.test.js`).
 - `node --check` passes on `js/core.js`, `js/app.js`, `js/da-prices.js`,
   `js/common-items.js`, `js/icons.js`, and `sw.js`.
+- Root bug fixed: `estimateFor` without an explicit `unit`/`priceUnit`/`unitBasis` now
+  returns `targetBasis: null`, so DA-only suggestions (e.g. "sibuyas → Red onions ₱180")
+  correctly pass the basis filter instead of being silently dropped.
+- `parseQuickAdd` test updated to match new return shape
+  `{ name, qty, priceUnit, pieceHint, explicitPiece, weightHint }`.
+- Quick-add hints verified in the UI: “5 pcs tomatoes” → qty 5 per pc (unpriced,
+  “no price yet · per pc”); “2 kg sugar” → qty 2 at ₱90/kg (₱180); “banana pc” →
+  unpriced each; “500g Potatoes” → 0.5 kg at ₱0.12/g (₱60). Suggestions show
+  “per pc” / “per g” / “per kg” and do not apply a per-kg DA price to a per-piece item.
+- Per-piece and per-kg entries for the same name stay separate (Tomatoes pc ×8 and
+  kg ×2). Finish-trip receipts show “5 × ₱15 each”; Copy-from-trip restores the pc
+  basis and estimate.
 - Fixed the unit-aware meal cost: 12 eggs at ₱12 each, 12 per pack, 1 per meal now
   shows Pack ₱144 · 12 meals · ₱12/meal (previously ₱1/meal). Pack-priced hotdogs
   still use ₱190 as the pack price (11 meals, ₱17.27/meal).
@@ -62,20 +103,53 @@ What was verified (2026-11-27):
   **One piece / One pack** price-basis choice. Vegetables, pandesal, eggs, hotdogs,
   or any other item can use either basis; an explicit choice is stored with the item.
 - Catalog autocomplete on a fresh-ish list (“hotdog” → Typical price · NCR ₱190).
-- Quantity presets and line totals (3 × ₱190 = ₱570; eggs presets ×1/×6/Dozen/Tray 30).
+- Quantity stepper and line totals (3 × ₱190 = ₱570; line total stays under the quantity).
 - Check-off and finish trip preserve unit price in history and line total in receipts.
 - History Trips tab: 3 items · 5 units, budget ₱2,000, ₱1,359 under; receipt rows show
   “3 × ₱190 each” and ₱570.
 - History Price trends tab: sparklines, latest price, deltas, store/date points.
 - Export produced a valid JSON payload; import replaced state (budget 1,234, Test
   Store, dark theme, qty 4 = ₱40) and was then restored from the original backup.
+- Per-kg/per-100g switch: Carrots ₱120/kg opens at ₱12/100g, quantity 2.5, line
+  “2.5 × ₱12 = ₱30”; switching to kg gives 120 × 0.25. A ₱99/kg item round-trips as
+  ₱9.90/100g without drifting. “Save as new normal” at ₱12/100g stores ₱120/kg in
+  history. Trip receipts and Copy-from-trip preserve the per-100g display.
+- Unit chip verified on weight produce and packaged goods. Switching Carrots from 100g
+  to each clears the price with “No per-piece estimate yet” instead of applying the
+  per-kg DA price; switching back to kg/100g restores the saved price and quantity.
+  Switching Tomatoes from pc (₱15 each) to kg shows the DA ₱70/kg estimate, and
+  switching back restores ₱15 each.
+- Native pack/can option verified on a hotdog: opens at ₱190 per pack with **per pack**
+  in the chip and the “Price applies to” prompt hidden. Switching to each clears to
+  “No per-piece estimate yet” (or restores a saved pc price, e.g. ₱9 each); switching
+  to kg clears with “No estimate per kg yet”; switching back restores ₱190. A plain
+  “hotdog” add stays a separate pack entry (₱190) instead of merging with the pc
+  entry (₱9); plain autocomplete previews ₱190 and “hotdog pc” previews ₱9.
 - Light default and dark toggle (data-theme + theme-color meta).
-- No console errors. No horizontal overflow at 360×640 or 320×568.
-- Service worker v11 caches 13 shell assets and controls the page.
+- No console errors. No horizontal overflow at 360×640 or 320×568; the price input
+  and unit chip stay on one row.
+- Edit sheet: price is a bordered numeric input; the unit chip shows each/per kg/per
+  100g/per pack. Carrots at ₱120/kg opens as 12 per 100g, quantity 2.5, line
+  “2.5 × ₱12 = ₱30”. Switching to per kg gives 120 × 0.25, and back. Switching to
+  each clears the price (“No per-piece estimate yet”).
+- Per-store unit memory: Carrots at SM saves per kg; Carrots at Palengke saves per 100g.
+  Deleting and re-adding Carrots at each store restores that store's unit.
+- “500g potatoes” quick-add previews ₱12 per 100g; the added item is 0.5 kg canonical,
+  opens at 5 × 100g, and totals ₱60.
+- Quantity presets are gone (0 `.qty-preset` nodes); the stepper and number box still
+  update the live line total. The **Estimate ⓘ** row expands the full source/age text.
+- Pack chip still shows **per pack** for hotdogs and per can/loaf for those units;
+  switching to 100g clears the pack price, and switching back restores it.
+- Mobile layout: price input + chip stay on one row at 320 px and 360 px; no horizontal
+  overflow.
+- Test history was cleared before handoff: fresh app has 0 items, SM store, ₱1,500
+  budget, no units/history/trips, light theme.
+- Service worker v22 caches 13 shell assets and controls the page; offline reload with
+  the empty state verified.
 
-Browser test data currently in the in-app browser localStorage: 1 list item
-(Hotdogs (per pack), qty 3), 2 archived trips (₱71 and ₱641), 7 price points, SM store,
-₱2,000 weekly budget, light theme. This is browser-only, not in the repo.
+Browser test data was cleared before handoff. The in-app browser now starts fresh:
+0 list items, SM Markets / Savemore, ₱1,500 weekly budget, no units, no history, no
+trips, light theme. Nothing test-related is in the repo.
 
 ## 2. Decisions made by the user (do not re-ask)
 
@@ -87,7 +161,7 @@ Browser test data currently in the in-app browser localStorage: 1 list item
 | Household size | Just her (servings default to 1 later) |
 
 Phase 1.5 requests from the user:
-- Quantity stepper + pack presets, scaling estimates automatically.
+- Quantity stepper (pack presets were later removed by request), scaling estimates automatically.
 - Expand everyday/student catalog beyond DA raw goods.
 - Remove duplicate controls, default to high-contrast light mode, add icons.
 - Add Trip & Price History view.
@@ -114,13 +188,13 @@ js/da-prices.js            32 DA raw-goods sample ranges
 js/common-items.js         64 common packaged/student/toiletry estimates
 js/icons.js                inline SVG icon set (window.iconSvg)
 js/app.js                  state, localStorage, rendering, sheets, history, backup
-sw.js                      offline app shell; CACHE_VERSION = 'grocery-v12'
+sw.js                      offline app shell; CACHE_VERSION = 'grocery-v22'
 manifest.webmanifest       PWA metadata, light theme colors
 icons/icon-192.png         generated
 icons/icon-512.png         generated
 icons/icon-maskable-512.png generated
 icons/favicon.svg
-tests/core.test.js         23 node:test cases
+tests/core.test.js         32 node:test cases
 tools/make_icons.py        regenerates PNG icons with Pillow
 README.md                  run/install/update/scope notes
 PROGRESS.md                this file
@@ -134,7 +208,7 @@ state = {
   settings: { weekBudget: 1500, storeId: 'sm', theme: 'light', boughtLast: false },
   stores: [{ id: 'sm', name: 'SM Markets / Savemore' }],
   history: [   // real UNIT prices from "new normal" or finished trips
-    { id, name, key, storeId, price, source: 'manual', at }
+    { id, name, key, storeId, price, unitBasis: 'weight' | 'pc' | null, source: 'manual', at }
   ],
   trips: [     // archived finished trips, newest first, max 52
     {
@@ -142,18 +216,22 @@ state = {
       actualTotal,              // sum of line totals
       budget,                   // weekly budget at trip time (0 if none)
       boughtCount, totalCount,
-      items: [{ name, price, qty, lineTotal }]
+      items: [{ name, price, qty, lineTotal, unit, priceUnit }]
     }
   ],
   packs: {     // remembered meal-cost config per normalized item key
     [key]: { piecesPerPack, piecesPerMeal, pricedPer: 'piece' | 'pack' | null }
   },
+  units: {     // chosen price unit per item per store
+    [storeId]: { [key]: 'pc' | 'kg' | '100g' | 'pack' }
+  },
   list: {
     id, storeId, createdAt,
     entries: [{
-      id, name, key, qty,        // qty >= 1, integer
+      id, name, key, qty,        // qty >= 1; fractional only for weight mode (0.25 kg = 2.5 × 100g)
       unit,                      // 'pc' | 'pack' | 'can' | 'kg' | ... inferred from the catalog
-      est, estSource,            // unit price + {type:'store'|'high'|'da'|'common'|'typed'|'today', at, ...}
+      priceUnit,                 // 'kg' | '100g' | 'pc' | null (null = native pack/can; legacy 'g' -> '100g')
+      est, estSource,            // unit price (canonical per `unit` in weight mode, per piece in pc mode, per pack/can in base mode)
       actual,                    // unit actual price when checked
       checked,
       pack                       // null or { piecesPerPack, piecesPerMeal, pricedPer: 'piece'|'pack'|null }
@@ -165,8 +243,14 @@ state = {
 History is capped at 600 points. All writes autosave. `sanitize()` on load repairs
 missing/invalid fields, defaults theme to light, and preserves qty.
 
-Important: `est`/`actual` are **unit** prices. `qty` multiplies at display/line-total
-time. History and archived items store unit prices; archived `lineTotal` is for receipts.
+Important: `est`/`actual` are **unit** prices in the entry's canonical `unit` (kg for
+weight items), even when the editor displays per 100g. `qty` is also canonical.
+`priceUnit` selects the basis: `'kg'`/`'100g'` for weight, `'pc'` for per piece, or
+`null` for the native pack/can/loaf unit. The editor and row convert values for the
+chosen weight unit and save back canonically; per-piece and per-pack prices are stored
+as-is. `units[storeId][key]` remembers the chip choice; `sanitize()` drops unknown
+stores/tokens. History and archived items store unit prices; archived `lineTotal` is
+for receipts.
 
 ## 6. Key logic (already implemented, covered by tests)
 
@@ -181,6 +265,30 @@ time. History and archived items store unit prices; archived `lineTotal` is for 
 - Catalog items carry `source: 'da' | 'common'`; `estimateFor` returns that as the
   source type, and the UI labels it “DA estimate · NCR” or “Typical price · NCR”.
 - `entryPrice` = unit price; `entryLinePrice` = unit × qty; totals use line totals.
+- `isWeightUnit` / `weightGramsPerUnit` detect `kg`, `g`, and `100g`.
+  `convertPriceUnit` and `convertQtyUnit` convert between them (₱110/kg ↔ ₱11/100g;
+  1 kg ↔ 10 × 100g) and round to 4/3 decimals. The editor stores canonical per-kg
+  values and uses `priceUnit` only for display, so switching units never changes the
+  line total. `normalizePriceUnit` maps legacy `'g'` to `'100g'` without converting
+  the stored values.
+- `unitBasisFor(unit, priceUnit)` maps to `'weight'`, `'pc'`, or `null` (pack/can/etc.)
+  for history points. `entryBasisFor(unit, priceUnit)` maps the native pack/can case to
+  `'base'` for UI/estimate requests. `estimateFor` accepts
+  `unitBasis: 'weight' | 'pc' | 'base'` and filters history and catalog fallbacks by the
+  requested basis, so per-kg, per-piece, and per-pack prices never overwrite each other.
+  With no unit context it does not filter, which keeps DA-only suggestions working.
+  `suggest`/`frequentSuggestions` preview the catalog's natural basis when no hint is
+  typed.
+- `parseQuickAdd` strips leading counts and unit hints ("5 pcs tomatoes", "3 bananas",
+  "4x banana", "2 kg rice", "500g potatoes", "banana pc") and returns
+  `{ name, qty, priceUnit, pieceHint, explicitPiece, weightHint }`. Hyphenated names
+  such as "3-in-1 coffee" are preserved.
+- The editor's unit chip offers each / per kg / per 100g / the native per-pack unit.
+  Switching bases clears the price unless a target-basis estimate/saved value exists;
+  switching back restores the saved price/qty. History points carry `unitBasis`, and
+  Price Trends groups by item + basis. The chosen unit is remembered in
+  `state.units[storeId][key]` on add and save; new adds use that memory when the
+  quick-add text has no explicit unit hint.
 - `mealCostForEntry` honors an explicit `pricedPer: 'piece' | 'pack'`. Per-piece
   means pack price = `unitPrice × piecesPerPack` (eggs: 12 × 12 = ₱144, 12 meals,
   ₱12/meal; vegetables can choose the same). Per-pack means the unit price already is
@@ -201,9 +309,9 @@ time. History and archived items store unit prices; archived `lineTotal` is for 
   the trip with budget and line totals, carries unpurchased entries if toggled, resets.
 - Store change does not re-price existing entries.
 - DA and common data are bundled samples, clearly labeled; never pretend they are live.
-- Quantity presets: eggs `[1,6,12,30]` (labels Dozen 12/Tray 30), pandesal `[1,5,10,20]`,
-  cans/noodles/coffee/sachets `[1,3,6,12]`, meat packs `[1,2,3,6]`, default `[1,2,3,6]`.
-  Users can always type any integer quantity up to 999.
+- Quantity presets were removed. Quantity uses only the stepper and number box. Piece
+  and non-weight quantities stay integer up to 999; weight quantities may be fractional
+  (stored as kg) with a canonical cap of 1,000 kg.
 
 ## 7. UI / interaction notes
 
@@ -217,11 +325,13 @@ time. History and archived items store unit prices; archived `lineTotal` is for 
   line-total price chip, 44px menu. Meta shows “×3 · ₱190 each pack · …” or
   “×12 · ₱12 each · …”.
 - Quick-add autocomplete preserves source when picking a prefilled suggestion; typing
-  a price marks “you typed”.
-- Editor sheet: name, unit-aware price label (“Price each” / “Price per pack”), ±1/±5,
-  source note, quantity block (stepper, input, presets, line total), Just today/New
-  normal, optional meal cost with a One piece/One pack basis and calculated pack
-  price, recent prices, delete/save.
+  a price marks “you typed”. Unit/count hints are parsed before search: “5 pcs
+  tomatoes”, “3 bananas”, “4x banana”, “2 kg rice”, “500g potatoes”, “banana pc”.
+- Editor sheet: name; a price row with a visible numeric input and one unit chip
+  (each / per kg / per 100g / per pack); ±5/±1 steps; a short **Estimate** note with an
+  info tap for the full source text; quantity block (stepper, number box, live line
+  total); Just today/New normal; optional meal cost with a One piece/One pack basis and
+  calculated pack price; recent prices; delete/save.
 - Options menu is now only: Trip history, Export/import backup, How estimates work,
   Appearance, Install (when available), Clear list.
 - Appearance sheet: Light (default) / Dark. Theme is stored in settings and applied
@@ -256,8 +366,7 @@ Manual checklist (all passed in the last session):
 - [x] Add “hotdog” → Typical price · NCR ₱190.
 - [x] Add “rice” → DA “Well-milled rice” suggestion, ₱58 top-of-range.
 - [x] Add typed price.
-- [x] Quantity presets/stepper; line total; trip/week totals scale.
-- [x] Eggs presets ×1 / ×6 / Dozen 12 / Tray 30.
+- [x] Quantity stepper + number box; presets removed; live line total under the quantity; trip/week totals scale.
 - [x] ±1/±5; just-today vs new-normal history behavior.
 - [x] Check off locks unit actual; uncheck restores estimate.
 - [x] Autocomplete shows “your price · SM Markets · …” first.
@@ -265,14 +374,21 @@ Manual checklist (all passed in the last session):
 - [x] Budget presets, remove, over-budget red bar.
 - [x] Reorder, delete + Undo.
 - [x] Meal cost: eggs 12 each / dozen / 1 per meal = ₱12/meal; hotdogs ₱190 / 22 pcs / 2 per meal = ₱17.27/meal; per-piece/pack selector tested on a kg-unit vegetable.
+- [x] Unit chip: per kg ↔ per 100g converts ₱120/kg to ₱12/100g and 1 kg to 10 × 100g; each/per-piece clears the per-kg price; per-pack restores ₱190.
+- [x] Per-100g display persists on reload, in trip receipts, and when copying a past trip.
+- [x] Native pack/can option: hotdog opens at ₱190 per pack; switching to each/per kg/per 100g clears or uses history; switching back restores ₱190. A plain “hotdog” add stays a pack entry (₱190), not the pc entry (₱9).
+- [x] Suggestions preview the catalog basis: plain “hotdog” → ₱190, “hotdog pc” → ₱9; plain “tomatoes” → per kg, “tomatoes pc” → per pc.
+- [x] Per-store unit memory: Carrots at SM saves per kg, at Palengke saves per 100g; deleting and re-adding at each store restores that store's unit.
+- [x] Estimate info: short “Estimate ⓘ” row expands the full source/age text.
+- [x] Quick-add hints: “5 pcs tomatoes” (qty 5, pc), “2 kg sugar” (qty 2, DA ₱90/kg), “banana pc”, “500g Potatoes” (0.5 kg, ₱12/100g = ₱60). Hyphenated names like “3-in-1 coffee” stay intact.
 - [x] Finish trip; history/trip archive; fresh list; units count.
 - [x] History Trips: budget vs spent, receipt with qty × unit.
 - [x] History Price trends: latest, delta, sparkline, points.
 - [x] Export backup; import backup with confirmation; restore original.
 - [x] Light default, dark toggle, theme-color meta.
 - [x] Reload persistence.
-- [x] Offline reload with the HTTP server stopped (v11 cache verified).
-- [x] 360×640 and 320×568: no horizontal scroll; 44px targets.
+- [x] Offline reload with the HTTP server stopped (v22 cache verified).
+- [x] 360×640 and 320×568: price input + unit chip on one row; no horizontal scroll; 44px targets.
 
 ## 9. Known limitations / not done yet
 
@@ -284,7 +400,7 @@ Manual checklist (all passed in the last session):
 - PWA install/offline requires serving over http(s); `file://` works but is not
   installable.
 - History is capped at 52 trips and 600 price points.
-- `sw.js` (`grocery-v12`) uses stale-while-revalidate with synchronous `event.waitUntil`, so after a file change the first reload may show the cached shell while updating in the background, and the second reload shows the new one. Bump `CACHE_VERSION` when shipping.
+- `sw.js` (`grocery-v22`) uses stale-while-revalidate with synchronous `event.waitUntil`, so after a file change the first reload may show the cached shell while updating in the background, and the second reload shows the new one. Bump `CACHE_VERSION` when shipping.
 
 ## 10. Next step if resuming
 
@@ -307,6 +423,21 @@ Manual checklist (all passed in the last session):
   For per-piece pricing the pack price is `unitPrice × piecesPerPack`; for per-pack
   the unit price already is the pack price. Do not pass the unit price directly as
   the pack price when the user chose per-piece.
+- Price basis is three-valued: `'weight'` (kg/100g), `'pc'`, and `'base'` (native
+  pack/can/loaf). `entry.unit` alone is not enough because a kg item can be priced per
+  piece. Use `entryBasisFor(entry.unit, entry.priceUnit)` for UI/estimate requests and
+  `core.unitBasisFor`/`historyPointBasis` for stored history. `estimateFor` accepts
+  `unitBasis: 'weight' | 'pc' | 'base'`; never pass a pack price as a per-piece or
+  per-weight estimate. When switching bases, restore the saved target-basis price or a
+  target-basis estimate; do not carry the old basis's number over.
+- The unit chip uses `priceUnit` tokens `'kg' | '100g' | 'pc' | null` (null = native
+  pack/can). `state.units[storeId][key]` stores `'kg' | '100g' | 'pc' | 'pack'`. Use
+  `normalizePriceUnit` (legacy `'g'` -> `'100g'`), `unitTokenFor`, and
+  `priceUnitForToken`. The remembered unit is applied to new adds and updated on save;
+  existing entries keep their own `priceUnit` to avoid reinterpreting a stored price.
+- Per-100g support is canonical per kg: `weightGramsPerUnit('100g') = 100`, so
+  ₱110/kg ↔ ₱11/100g and 1 kg ↔ 10 × 100g. Never store a per-100g price as if it
+  were per kg.
 - Do not add a setup wizard or required fields beyond item name.
 - Use the app’s sheets/toasts, not `alert()`/`confirm()`.
 - Bump `CACHE_VERSION` in `sw.js` after changing shell files; otherwise installed
@@ -321,4 +452,5 @@ Manual checklist (all passed in the last session):
   (`(^| )eggs?( |$)`).
 - DA/common matching is exact on normalized name/aliases (plus autocomplete prefix
   search). Add aliases rather than fuzzy-matching prices.
-- No git history exists. Do not assume commits.
+- There is one baseline commit (`Phase 1.5 PWA`); all recent work is uncommitted.
+  Check `git diff`/`git status` before committing.

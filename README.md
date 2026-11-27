@@ -31,10 +31,20 @@ works but cannot install or cache offline.
 
 - Spreadsheet-feel list: type a name, optionally a price, press add. The add row is
   always at the bottom.
-- **Quantities and packs**: open an item for a −/+ stepper, custom quantity, and quick
-  presets. Eggs get 6, a dozen, and a 30-piece tray; bread gets 5/10/20; other items
-  get sensible multiples. The line total and trip total scale automatically. Price
-  history stores the unit price, never the line total.
+- **Quantity**: open an item for a −/+ stepper and a number box. The live line total
+  sits under the quantity and the trip total scales automatically. Price history stores
+  the unit price, never the line total.
+- **Type-ahead hints**: quick-add understands counts and units — “5 pcs tomatoes”,
+  “3 bananas”, “4x banana”, “2 kg rice”, “500g potatoes”, “banana pc”. Hyphenated
+  product names such as “3-in-1 coffee” are left intact. Suggestions are filtered by
+  the hinted unit; a “500g” hint previews the price per 100g.
+- **One unit chip, remembered per store**: the price row has a visible numeric price
+  field and a tappable unit chip (**each**, **per kg**, **per 100g**, or the item's
+  **per pack/can** unit). Switching per kg ↔ per 100g converts price and quantity
+  together (₱110/kg becomes ₱11/100g, and 1 kg becomes 10 × 100g). The chip remembers
+  the chosen unit for that item at that store. Switching a ₱190 pack to each or per kg
+  clears the field instead of reinterpreting it; switching back restores the pack
+  price. Per-kg, per-100g, per-piece, and per-pack prices are stored separately.
 - **A bigger everyday catalog**: 32 DA raw goods plus 64 packaged/student/toiletry
   staples (hotdogs, canned goods, noodles, bread, coffee, frozen food, soap,
   toothpaste, detergent, and more). Common items are labeled “Typical price · NCR”.
@@ -49,11 +59,14 @@ works but cannot install or cache offline.
   3. otherwise the top of the bundled DA NCR range for raw goods;
   4. otherwise a typical NCR supermarket price for packaged staples;
   5. otherwise blank, with “unpriced” shown.
-- Every price shows its source and age (for example “your price · SM Markets · 3 days
-  ago”, “DA estimate · NCR”, or “Typical price · NCR”). Prices 30+ days old are marked
-  visually as stale.
-- Price editor with −5 / −1 / +1 / +5 and tap-to-type. Changing an unchecked price
-  offers **Just today** or **Save as new normal**.
+  Lookups stay within the chosen basis (per kg, per 100g, per piece, or per pack), so a
+  per-piece price is never reused as a per-kg or per-pack estimate.
+- Every price has a short **Estimate** note with an info tap. The full source and age
+  (for example “your price · SM Markets · 3 days ago”, “DA estimate · NCR”, or
+  “Typical price · NCR”) are one tap away. Prices 30+ days old are marked visually as
+  stale.
+- Price editor with a visible numeric field, −5 / −1 / +1 / +5, and tap-to-type.
+  Changing an unchecked price offers **Just today** or **Save as new normal**.
 - Check items off to lock the actual unit price. Unchecking turns it back into the
   estimate. A **Move bought down** toggle lets you keep remaining items at the top.
 - Running totals: spent this trip, “up to ₱X more”, and the week against the weekly
@@ -69,7 +82,8 @@ works but cannot install or cache offline.
   **Copy items to current list** action to quickly restock from a past trip.
 - **Price trends screen**: every remembered item with its latest price, change from
   the previous price, a small trend line, and the full price-point list by store/date
-  with one-tap removal (with Undo) for erroneous price points.
+  with one-tap removal (with Undo) for erroneous price points. Items priced by weight,
+  piece, or native pack show separate trend cards (for example “Tomatoes · per pc”).
 - **Backup**: export/share a plain JSON file and import it later. Import asks for
   confirmation and replaces all app data.
 - **Light mode is the default** for bright stores and palengke glare. Dark mode is an
@@ -97,7 +111,7 @@ cloud sync.
 To update:
 
 1. Edit the ranges in `js/da-prices.js` or `js/common-items.js`.
-2. Bump `CACHE_VERSION` in `sw.js` (for example `grocery-v11` → `grocery-v12`).
+2. Bump `CACHE_VERSION` in `sw.js` (for example `grocery-v21` → `grocery-v22`).
 3. Reload the app twice so the new service worker and cache take over.
 
 DA only covers NCR raw goods: no brands, no packaged goods, no store-specific prices.
@@ -113,9 +127,11 @@ node --test tests/core.test.js
 
 They cover price parsing/formatting, week boundaries, staleness checks, estimate
 selection (including the common catalog), quantity line totals, totals, history
-capping, autocomplete and frequent-item ranking, and per-piece/per-pack cost per meal
-for any item (eggs at 12 each / dozen / 1 per meal = ₱12 per meal; hotdog packs stay
-at the pack price; vegetables can choose either basis).
+capping, autocomplete and frequent-item ranking, kg/per-100g price and quantity
+conversion, unit-hint parsing, per-piece vs per-kg vs per-pack history isolation, and
+per-piece/per-pack cost per meal for any item (eggs at 12 each / dozen / 1 per meal =
+₱12 per meal; hotdog packs stay at the pack price; vegetables can choose either
+basis).
 
 ## Files
 
@@ -130,7 +146,7 @@ js/app.js                  state, rendering, sheets, history, backup, events
 sw.js                      offline app shell (bump CACHE_VERSION on changes)
 manifest.webmanifest       PWA metadata
 icons/                     generated app icons
-tests/core.test.js         23 logic tests
+tests/core.test.js         32 logic tests
 tools/make_icons.py        regenerates the PNG icons
 PROGRESS.md                handoff notes and build status
 ```
@@ -139,6 +155,8 @@ PROGRESS.md                handoff notes and build status
 
 Everything is stored under the `grocery.v1` localStorage key: settings (including
 theme and bought-sort preference), stores, saved pack/meal-cost defaults per item,
-price history (capped at 600 points), archived trips (last 52), and the current list
-with quantities. The app never sends this anywhere. Use **Export / import backup**
-before clearing browser data or moving phones.
+the chosen price unit per item per store, price history (capped at 600 points, tagged
+by weight vs per-piece vs native pack basis), archived trips (last 52), and the
+current list with quantities and each item's unit choice (each, per kg, per 100g, or
+per pack). The app never sends this anywhere. Use **Export / import backup** before
+clearing browser data or moving phones.

@@ -120,6 +120,7 @@
       history: [],
       trips: [],
       packs: {},
+      units: {},
       list: newList(store.id),
     };
   }
@@ -150,7 +151,13 @@
           })
           .map(function (item) {
             const qtyRaw = Number(item.qty);
-            const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.min(999, Math.round(qtyRaw)) : 1;
+            const unit = item.unit ? String(item.unit) : null;
+            const priceUnit = normalizePriceUnit(item.priceUnit);
+            const isWeightMode =
+              core.isWeightUnit(priceUnit) || (!priceUnit && core.isWeightUnit(unit));
+            const qty = Number.isFinite(qtyRaw) && qtyRaw > 0
+              ? Math.min(maxQtyFor(unit, priceUnit), qtyRaw)
+              : 1;
             const price = numOrNull(item.price);
             const lineTotal =
               numOrNull(item.lineTotal) != null
@@ -161,8 +168,10 @@
             return {
               name: String(item.name).trim(),
               price: price,
-              qty: qty,
+              qty: isWeightMode ? Math.round(qty * 1000) / 1000 : Math.round(qty),
               lineTotal: lineTotal,
+              unit: unit,
+              priceUnit: priceUnit,
             };
           })
       : [];
@@ -181,15 +190,50 @@
     };
   }
 
+  function canonicalWeightUnit(baseUnit) {
+    return core.isWeightUnit(baseUnit) ? baseUnit : 'kg';
+  }
+
+  function normalizePriceUnit(rawPriceUnit) {
+    if (core.isPieceUnit(rawPriceUnit)) return 'pc';
+    if (core.isWeightUnit(rawPriceUnit)) {
+      // Legacy per-gram entries display as per 100 g; stored prices stay per kg.
+      const label = weightUnitLabel(rawPriceUnit);
+      return label === 'g' ? '100g' : label;
+    }
+    return null;
+  }
+
+  function entryUnitBasis(entry) {
+    if (!entry) return null;
+    return core.unitBasisFor(entry.unit, entry.priceUnit);
+  }
+
+  function entryBasisFor(unit, priceUnit) {
+    if (core.isPieceUnit(priceUnit)) return 'pc';
+    if (core.isWeightUnit(priceUnit)) return 'weight';
+    if (core.isPieceUnit(unit)) return 'pc';
+    if (core.isWeightUnit(unit)) return 'weight';
+    return unit ? 'base' : null;
+  }
+
   function normalizeEntry(raw) {
     const name = String(raw && raw.name != null ? raw.name : '').trim();
+    const unit = raw && raw.unit ? String(raw.unit) : unitForName(name);
+    const priceUnit = normalizePriceUnit(raw && raw.priceUnit);
+    const isWeightMode =
+      core.isWeightUnit(priceUnit) || (!priceUnit && core.isWeightUnit(unit));
     const rawQty = raw && Number(raw.qty);
+    const qty = Number.isFinite(rawQty) && rawQty > 0
+      ? Math.min(maxQtyFor(unit, priceUnit), rawQty)
+      : 1;
     return {
       id: raw && raw.id ? raw.id : uid('e'),
       name: name,
       key: core.keyOf(name),
-      qty: Number.isFinite(rawQty) && rawQty > 0 ? Math.min(999, Math.round(rawQty)) : 1,
-      unit: raw && raw.unit ? String(raw.unit) : unitForName(name),
+      qty: isWeightMode ? Math.round(qty * 1000) / 1000 : Math.round(qty),
+      unit: unit,
+      priceUnit: priceUnit,
       est: numOrNull(raw && raw.est),
       estSource: (raw && raw.estSource) || null,
       actual: numOrNull(raw && raw.actual),
@@ -235,6 +279,28 @@
       });
     }
 
+    const units = {};
+    if (saved.units && typeof saved.units === 'object' && !Array.isArray(saved.units)) {
+      Object.keys(saved.units).forEach(function (rawStoreId) {
+        const storeId = String(rawStoreId);
+        if (!stores.some(function (s) { return s.id === storeId; })) return;
+        const byKey = saved.units[rawStoreId];
+        if (!byKey || typeof byKey !== 'object' || Array.isArray(byKey)) return;
+        const clean = {};
+        Object.keys(byKey).forEach(function (rawKey) {
+          const key = core.keyOf(rawKey);
+          const token = byKey[rawKey];
+          if (
+            key &&
+            (token === 'pc' || token === 'kg' || token === '100g' || token === 'pack')
+          ) {
+            clean[key] = token;
+          }
+        });
+        if (Object.keys(clean).length) units[storeId] = clean;
+      });
+    }
+
     const out = {
       version: 1,
       settings: settings,
@@ -251,6 +317,10 @@
                 key: core.keyOf(p.name),
                 storeId: p.storeId || null,
                 price: Number(p.price),
+                unitBasis:
+                  p.unitBasis === 'weight' || p.unitBasis === 'pc'
+                    ? p.unitBasis
+                    : null,
                 source: p.source || 'manual',
                 at: numOrNull(p.at) || Date.now(),
               };
@@ -266,6 +336,7 @@
             .slice(0, MAX_TRIPS)
         : [],
       packs: packs,
+      units: units,
       list: null,
     };
 
@@ -431,11 +502,54 @@
   }
 
   function isPieceUnit(unit) {
-    const u = String(unit || '').toLowerCase();
-    return u === 'pc' || u === 'pcs' || u === 'piece' || u === 'pieces';
+    return core.isPieceUnit(unit);
   }
 
-  function unitEachLabel(unit, pricedPer) {
+  function isGramUnit(unit) {
+    return core.weightGramsPerUnit(unit) === 1;
+  }
+
+  function priceDecimalsFor(unit) {
+    return isGramUnit(unit) ? 3 : 2;
+  }
+
+  function isHundredGramUnit(unit) {
+    return core.weightGramsPerUnit(unit) === 100;
+  }
+
+  function formatUnitMoney(n, unit) {
+    return core.formatPeso(n, priceDecimalsFor(unit));
+  }
+
+  function formatQtyText(n) {
+    const value = Number(n);
+    if (!isFinite(value)) return '1';
+    return String(Math.round(value * 1000) / 1000);
+  }
+
+  function maxQtyFor(unit, priceUnit) {
+    if (core.isPieceUnit(priceUnit)) return 999;
+    if (core.isWeightUnit(priceUnit)) {
+      return core.weightGramsPerUnit(priceUnit) === 1 ? 1000000 : 1000;
+    }
+    if (core.isWeightUnit(unit)) {
+      return core.weightGramsPerUnit(unit) === 1 ? 1000000 : 1000;
+    }
+    return 999;
+  }
+
+  function weightUnitLabel(unit) {
+    if (isHundredGramUnit(unit)) return '100g';
+    return isGramUnit(unit) ? 'g' : 'kg';
+  }
+
+  function isBaseUnit(unit) {
+    return !!unit && !core.isWeightUnit(unit) && !core.isPieceUnit(unit);
+  }
+
+  function unitEachLabel(unit, pricedPer, priceUnit) {
+    if (core.isPieceUnit(priceUnit)) return 'each';
+    if (core.isWeightUnit(priceUnit)) return 'per ' + weightUnitLabel(priceUnit);
     if (pricedPer === 'piece') return 'each';
     if (pricedPer === 'pack') return 'each pack';
     if (!unit || isPieceUnit(unit)) return 'each';
@@ -445,26 +559,8 @@
     return 'each ' + unit;
   }
 
-  function priceFieldLabel(unit, checked, pricedPer) {
-    let suffix;
-    if (pricedPer === 'piece') suffix = 'each';
-    else if (pricedPer === 'pack') suffix = 'per pack';
-    else if (!unit || isPieceUnit(unit)) suffix = 'each';
-    else suffix = 'per ' + unit;
-    return (checked ? 'Actual price ' : 'Price ') + suffix;
-  }
-
-  function qtyPresets(name) {
-    const k = core.keyOf(name);
-    if (/(^| )eggs?( |$)|itlog/.test(k)) return [1, 6, 12, 30];
-    if (/pandesal|bread roll/.test(k)) return [1, 5, 10, 20];
-    if (/(can|canned|sardine|tuna|corned|noodle|canton|pancit|coffee|sachet|juice|soap|shampoo|detergent)/.test(k)) {
-      return [1, 3, 6, 12];
-    }
-    if (/(hotdog|sausage|longganisa|tocino|nugget|siomai|ham)/.test(k)) {
-      return [1, 2, 3, 6];
-    }
-    return [1, 2, 3, 6];
+  function priceFieldLabel(checked) {
+    return checked ? 'Actual price' : 'Price';
   }
 
   function catalogSourceLabel(type) {
@@ -476,7 +572,7 @@
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   }
 
-  function addPricePoint(name, key, storeId, price, at) {
+  function addPricePoint(name, key, storeId, price, at, unitBasis) {
     state.history = core.addHistory(
       state.history,
       {
@@ -485,6 +581,7 @@
         key: key || core.keyOf(name),
         storeId: storeId,
         price: price,
+        unitBasis: unitBasis === 'weight' || unitBasis === 'pc' ? unitBasis : null,
         source: 'manual',
         at: at || Date.now(),
       },
@@ -498,6 +595,41 @@
     const normalized = normalizePack(pack);
     if (normalized) state.packs[key] = normalized;
     else delete state.packs[key];
+  }
+
+  function unitTokenFor(priceUnit, baseUnit) {
+    if (core.isPieceUnit(priceUnit)) return 'pc';
+    if (core.isWeightUnit(priceUnit)) {
+      return weightUnitLabel(priceUnit) === '100g' ? '100g' : 'kg';
+    }
+    if (isBaseUnit(baseUnit)) return 'pack';
+    if (core.isWeightUnit(baseUnit)) return 'kg';
+    if (core.isPieceUnit(baseUnit) || !baseUnit) return 'pc';
+    return 'pack';
+  }
+
+  function priceUnitForToken(token, baseUnit) {
+    if (token === 'pc') return 'pc';
+    if (token === '100g') return '100g';
+    if (token === 'kg') return 'kg';
+    if (token === 'pack') {
+      if (isBaseUnit(baseUnit)) return null;
+      return core.isWeightUnit(baseUnit) ? 'kg' : 'pc';
+    }
+    return null;
+  }
+
+  function rememberedUnitToken(key, storeId) {
+    if (!key || !storeId) return null;
+    const byKey = state.units && state.units[storeId];
+    return byKey && byKey[key] ? byKey[key] : null;
+  }
+
+  function rememberUnitToken(key, storeId, priceUnit, baseUnit) {
+    if (!key || !storeId) return;
+    if (!state.units || typeof state.units !== 'object') state.units = {};
+    if (!state.units[storeId]) state.units[storeId] = {};
+    state.units[storeId][key] = unitTokenFor(priceUnit, baseUnit);
   }
 
   function isSourceStale(source) {
@@ -701,17 +833,34 @@
     const bits = [];
     const unitPrice = core.entryPrice(entry);
     const qty = Number(entry.qty) > 0 ? Number(entry.qty) : 1;
-    if (qty > 1) {
+    const priceUnit = normalizePriceUnit(entry.priceUnit);
+    const weightDisplay = core.isWeightUnit(priceUnit)
+      ? priceUnit
+      : !priceUnit && core.isWeightUnit(entry.unit)
+        ? entry.unit
+        : null;
+    const weightBase = weightDisplay ? canonicalWeightUnit(entry.unit) : null;
+    const shownQty = weightDisplay
+      ? core.convertQtyUnit(qty, weightBase, weightDisplay)
+      : qty;
+    const shownUnitPrice = weightDisplay
+      ? core.convertPriceUnit(unitPrice, weightBase, weightDisplay)
+      : unitPrice;
+    if (shownQty !== 1) {
       bits.push(
         '×' +
-          qty +
-          (unitPrice != null
+          formatQtyText(shownQty) +
+          (shownUnitPrice != null
             ? ' · ' +
-              core.formatPeso(unitPrice) +
+              formatUnitMoney(shownUnitPrice, weightDisplay || priceUnit || entry.unit) +
               ' ' +
-              unitEachLabel(entry.unit, entry.pack && entry.pack.pricedPer)
+              unitEachLabel(entry.unit, entry.pack && entry.pack.pricedPer, priceUnit)
             : '')
       );
+    } else if (core.isPieceUnit(priceUnit)) {
+      bits.push('each');
+    } else if (core.isWeightUnit(priceUnit)) {
+      bits.push('per ' + weightUnitLabel(priceUnit));
     }
     if (entry.checked) {
       if (entry.actual != null) bits.push('bought · actual');
@@ -748,7 +897,7 @@
     if (entry.pack) {
       const meal = core.mealCostForEntry({
         unitPrice: core.entryPrice(entry),
-        unit: entry.unit,
+        unit: core.isPieceUnit(priceUnit) ? 'pc' : entry.unit,
         pricedPer: entry.pack.pricedPer,
         piecesPerPack: entry.pack.piecesPerPack,
         piecesPerMeal: entry.pack.piecesPerMeal,
@@ -785,9 +934,51 @@
     return 'price set';
   }
 
+  function suggestionEffectiveUnit(parsed, item) {
+    if (parsed.weightHint) {
+      return parsed.weightHint === 'g' ? '100g' : 'kg';
+    }
+    const itemUnit = unitForName(item.name);
+    if (parsed.explicitPiece) return 'pc';
+    if (
+      parsed.pieceHint &&
+      (!itemUnit || core.isWeightUnit(itemUnit) || core.isPieceUnit(itemUnit))
+    ) {
+      return 'pc';
+    }
+    const remembered = rememberedUnitToken(item.key, currentStoreId());
+    if (!remembered) return null;
+    const unit = priceUnitForToken(remembered, itemUnit);
+    return unit == null ? 'pack' : unit;
+  }
+
+  function suggestionBasis(unit) {
+    if (unit === 'pc') return 'pc';
+    if (unit === 'kg' || unit === '100g') return 'weight';
+    if (unit === 'pack') return 'base';
+    return null;
+  }
+
+  function suggestionUnitTag(unit, item) {
+    if (unit === 'pc') return 'per pc';
+    if (unit === 'kg' || unit === '100g') return 'per ' + unit;
+    if (unit === 'pack') {
+      const native = unitForName(item.name);
+      return 'per ' + (String(native || 'pack').toLowerCase() === 'pack' ? 'pack' : native);
+    }
+    return '';
+  }
+
   function renderSuggestions() {
-    const query = el.nameInput.value.trim();
+    const raw = el.nameInput.value.trim();
+    const parsed = core.parseQuickAdd(raw);
+    const query = parsed.name;
     const excludeKeys = state.list.entries.map(function (e) { return e.key; });
+    const unitBasis = parsed.weightHint
+      ? 'weight'
+      : parsed.explicitPiece
+        ? 'pc'
+        : null;
     const items = query
       ? core.suggest({
           query: query,
@@ -796,6 +987,7 @@
           storeId: currentStoreId(),
           excludeKeys: excludeKeys,
           limit: 6,
+          unitBasis: unitBasis,
         })
       : core.frequentSuggestions({
           history: state.history,
@@ -816,7 +1008,36 @@
     }
 
     items.forEach(function (item) {
-      const stale = isSourceStale(item.source);
+      const effectiveUnit = suggestionEffectiveUnit(parsed, item);
+      const basis = suggestionBasis(effectiveUnit);
+      let canonicalPrice = item.price;
+      let source = item.source;
+      if (basis) {
+        const est = core.estimateFor({
+          name: item.name,
+          storeId: currentStoreId(),
+          history: state.history,
+          catalogItems: CATALOG,
+          unitBasis: basis,
+        });
+        canonicalPrice = est.price;
+        source = est.source;
+      }
+      const displayPrice =
+        canonicalPrice == null
+          ? null
+          : effectiveUnit === '100g'
+            ? core.convertPriceUnit(canonicalPrice, 'kg', '100g')
+            : canonicalPrice;
+      const stale = isSourceStale(source);
+      const unitTag = suggestionUnitTag(effectiveUnit, item);
+      const suggestion = {
+        key: item.key,
+        name: item.name,
+        canonicalPrice: canonicalPrice,
+        displayPrice: displayPrice,
+        source: source,
+      };
       const button = h(
         'button',
         { class: 'suggestion', type: 'button' },
@@ -827,29 +1048,56 @@
           h(
             'span',
             { class: 'sugg-meta' + (stale ? ' stale' : '') },
-            suggestionMeta(item) + (stale ? ' · old' : '')
+            suggestionMeta({ source: source }) +
+              (unitTag ? ' · ' + unitTag : '') +
+              (stale ? ' · old' : '')
           )
         ),
         h(
           'span',
           { class: 'sugg-price' + (stale ? ' stale' : '') },
-          item.price == null ? '—' : core.formatPeso(item.price)
+          displayPrice == null
+            ? '—'
+            : effectiveUnit === '100g'
+              ? formatUnitMoney(displayPrice, '100g')
+              : core.formatPeso(displayPrice)
         )
       );
-      button.addEventListener('click', function () { pickSuggestion(item); });
+      button.addEventListener('click', function () { pickSuggestion(suggestion, parsed); });
       el.suggestions.appendChild(button);
     });
 
     el.suggestions.hidden = false;
   }
 
-  function pickSuggestion(item) {
-    el.nameInput.value = item.name;
-    el.priceInput.value = item.price == null ? '' : String(item.price);
+  function pickSuggestion(item, parsed) {
+    const info = parsed || core.parseQuickAdd(el.nameInput.value);
+    let formattedName = item.name;
+    if (info.weightHint === 'g') {
+      if (info.qty !== 1) {
+        formattedName = formatQtyText(core.convertQtyUnit(info.qty, 'kg', 'g')) + 'g ' + item.name;
+      } else {
+        formattedName = item.name + ' g';
+      }
+    } else if (info.weightHint === 'kg') {
+      formattedName = info.qty !== 1 ? formatQtyText(info.qty) + ' kg ' + item.name : item.name + ' kg';
+    } else if (info.pieceHint) {
+      const qtyPrefix = info.qty > 1 ? info.qty + ' ' : '';
+      const pcSuffix = info.explicitPiece && info.qty === 1 ? ' pc' : '';
+      formattedName = qtyPrefix + item.name + pcSuffix;
+    }
+    el.nameInput.value = formattedName;
+    el.priceInput.value =
+      item.displayPrice == null ? '' : String(item.displayPrice);
     ui.picked =
-      item.price == null
+      item.displayPrice == null
         ? null
-        : { key: item.key, price: item.price, source: item.source };
+        : {
+            key: item.key,
+            price: item.displayPrice,
+            canonicalPrice: item.canonicalPrice,
+            source: item.source,
+          };
     hideSuggestions();
     el.priceInput.focus();
     el.priceInput.select();
@@ -865,27 +1113,68 @@
    * ------------------------------------------------------------------ */
 
   function addFromInputs() {
-    const name = el.nameInput.value.trim().replace(/\s+/g, ' ');
+    const parsed = core.parseQuickAdd(el.nameInput.value);
+    const name = parsed.name;
     if (!name) {
       el.nameInput.focus();
       return;
     }
 
     const key = core.keyOf(name);
-    const typed = core.parsePrice(el.priceInput.value);
+    const unit = unitForName(name);
+    let priceUnit = null;
+    if (parsed.weightHint) {
+      // A "500g" hint is a quantity hint; price it per 100 g.
+      priceUnit = normalizePriceUnit(parsed.weightHint);
+    } else if (parsed.explicitPiece) {
+      priceUnit = 'pc';
+    } else if (
+      parsed.pieceHint &&
+      (!unit || core.isWeightUnit(unit) || core.isPieceUnit(unit))
+    ) {
+      priceUnit = 'pc';
+    } else {
+      const remembered = rememberedUnitToken(key, currentStoreId());
+      if (remembered) priceUnit = priceUnitForToken(remembered, unit);
+    }
+
+    const isWeightMode = core.isWeightUnit(priceUnit) || (!priceUnit && core.isWeightUnit(unit));
+    const targetBasis = entryBasisFor(unit, priceUnit);
+    const addQty = isWeightMode
+      ? Math.min(maxQtyFor(unit, priceUnit), parsed.qty > 0 ? parsed.qty : 1)
+      : Math.min(maxQtyFor(unit, priceUnit), Math.max(1, Math.round(parsed.qty)));
+    const typed = core.parsePrice(
+      el.priceInput.value,
+      priceDecimalsFor(priceUnit || unit)
+    );
+    const canonicalTyped =
+      typed == null
+        ? null
+        : core.isWeightUnit(priceUnit)
+          ? core.round2(
+              core.convertPriceUnit(typed, priceUnit, canonicalWeightUnit(unit))
+            )
+          : typed;
     const existing = key
       ? state.list.entries.find(function (e) {
-          return e.key === key && !e.checked;
+          return (
+            e.key === key &&
+            !e.checked &&
+            entryBasisFor(e.unit, e.priceUnit) === targetBasis
+          );
         })
       : null;
 
     if (existing) {
-      existing.qty = Math.min(999, (Number(existing.qty) || 1) + 1);
+      existing.qty = Math.min(
+        maxQtyFor(existing.unit, existing.priceUnit),
+        (Number(existing.qty) || 1) + addQty
+      );
       if (
-        typed != null &&
+        canonicalTyped != null &&
         !(ui.picked && ui.picked.key === key && ui.picked.price === typed)
       ) {
-        existing.est = typed;
+        existing.est = canonicalTyped;
         existing.estSource = { type: 'typed', at: Date.now() };
       }
       ui.flashId = existing.id;
@@ -900,15 +1189,29 @@
         const row = el.list.querySelector('[data-id="' + existing.id + '"]');
         if (row) row.scrollIntoView({ block: 'nearest' });
       });
-      toast('Updated ' + existing.name + ' (×' + existing.qty + ')');
+      const existingDisplayQty = core.isWeightUnit(existing.priceUnit)
+        ? core.convertQtyUnit(
+            existing.qty,
+            canonicalWeightUnit(existing.unit),
+            existing.priceUnit
+          )
+        : existing.qty;
+      toast(
+        'Updated ' +
+          existing.name +
+          ' (×' +
+          formatQtyText(existingDisplayQty) +
+          (core.isWeightUnit(existing.priceUnit) ? ' ' + existing.priceUnit : '') +
+          ')'
+      );
       return;
     }
 
     let est = null;
     let source = null;
 
-    if (typed != null) {
-      est = typed;
+    if (canonicalTyped != null) {
+      est = canonicalTyped;
       if (ui.picked && ui.picked.key === key && ui.picked.price === typed) {
         source = ui.picked.source;
       } else {
@@ -920,6 +1223,7 @@
         storeId: currentStoreId(),
         history: state.history,
         catalogItems: CATALOG,
+        unitBasis: targetBasis,
       });
       est = found.price;
       source = found.source;
@@ -931,8 +1235,9 @@
       id: uid('e'),
       name: name,
       key: key,
-      qty: 1,
-      unit: unitForName(name),
+      qty: addQty,
+      unit: unit,
+      priceUnit: priceUnit,
       est: est,
       estSource: source,
       actual: null,
@@ -940,6 +1245,7 @@
       pack: rememberedPack,
     };
     state.list.entries.push(entry);
+    rememberUnitToken(key, currentStoreId(), entry.priceUnit, entry.unit);
     ui.flashId = entry.id;
     save();
 
@@ -1188,14 +1494,90 @@
 
     const checked = entry.checked;
     const originalPrice = core.entryPrice(entry);
+    const baseUnit = entry.unit || unitForName(entry.name) || '';
+    const hasBaseMode = isBaseUnit(baseUnit);
+    const originalBasis = entryBasisFor(entry.unit, entry.priceUnit);
+    let priceUnit =
+      normalizePriceUnit(entry.priceUnit) ||
+      (core.isWeightUnit(baseUnit)
+        ? weightUnitLabel(baseUnit)
+        : core.isPieceUnit(baseUnit) || !baseUnit
+          ? 'pc'
+          : null);
     let applyMode = 'today';
     let priceTouched = false;
     let liveSource = entry.estSource;
-    let qty = Number(entry.qty) > 0 ? Math.round(Number(entry.qty)) : 1;
+    let qty = Number(entry.qty) > 0 ? Number(entry.qty) : 1;
     let pricedPer =
       entry.pack && (entry.pack.pricedPer === 'piece' || entry.pack.pricedPer === 'pack')
         ? entry.pack.pricedPer
         : null;
+
+    let savedWeight = core.isWeightUnit(priceUnit)
+      ? { price: originalPrice, qty: qty, unit: priceUnit, source: entry.estSource }
+      : null;
+    let savedPiece = core.isPieceUnit(priceUnit)
+      ? {
+          price: originalPrice,
+          qty: Math.max(1, Math.round(qty)),
+          source: entry.estSource,
+        }
+      : null;
+    let savedBase =
+      hasBaseMode && priceUnit == null
+        ? {
+            price: originalPrice,
+            qty: Math.max(1, Math.round(qty)),
+            source: entry.estSource,
+          }
+        : null;
+
+    function isWeightMode() {
+      return core.isWeightUnit(priceUnit);
+    }
+    function isPieceMode(unit) {
+      return core.isPieceUnit(priceUnit) || (!priceUnit && core.isPieceUnit(unit || currentUnit()));
+    }
+    function currentBasis(unit) {
+      const u = unit || currentUnit();
+      return entryBasisFor(u, priceUnit);
+    }
+    function weightBaseFor(unit) {
+      return canonicalWeightUnit(unit || baseUnit);
+    }
+    function displayUnitFor() {
+      return isWeightMode() ? priceUnit : null;
+    }
+    function toDisplayPrice(canonical, unit) {
+      const displayUnit = displayUnitFor();
+      return displayUnit
+        ? core.convertPriceUnit(canonical, weightBaseFor(unit), displayUnit)
+        : canonical;
+    }
+    function toDisplayQty(canonical, unit) {
+      const displayUnit = displayUnitFor();
+      return displayUnit
+        ? core.convertQtyUnit(canonical, weightBaseFor(unit), displayUnit)
+        : canonical;
+    }
+    function toCanonicalPrice(displayed, unit) {
+      const displayUnit = displayUnitFor();
+      return displayUnit
+        ? core.convertPriceUnit(displayed, displayUnit, weightBaseFor(unit))
+        : displayed;
+    }
+    function toCanonicalQty(displayed, unit) {
+      const displayUnit = displayUnitFor();
+      return displayUnit
+        ? core.convertQtyUnit(displayed, displayUnit, weightBaseFor(unit))
+        : displayed;
+    }
+    function inputPriceValue(value) {
+      if (value == null) return '';
+      const places = priceDecimalsFor(priceUnit || baseUnit);
+      const factor = Math.pow(10, places);
+      return String(Math.round(value * factor) / factor);
+    }
 
     const nameInput = h('input', {
       class: 'text-input',
@@ -1210,23 +1592,60 @@
       class: 'price-input',
       type: 'text',
       inputmode: 'decimal',
-      value: originalPrice == null ? '' : String(originalPrice),
+      value: inputPriceValue(toDisplayPrice(originalPrice, baseUnit)),
       'aria-label': 'Price',
       autocomplete: 'off',
     });
 
-    const sourceNote = h('p', { class: 'source-note' }, sourceText(entry));
-    const priceLabel = h(
-      'span',
-      { class: 'field-label' },
-      priceFieldLabel(entry.unit, checked, pricedPer)
+    const unitSelect = h(
+      'select',
+      { class: 'unit-chip-select', 'aria-label': 'Price unit' },
+      h('option', { value: 'pc' }, 'each'),
+      h('option', { value: 'kg' }, 'per kg'),
+      h('option', { value: '100g' }, 'per 100g'),
+      hasBaseMode
+        ? h(
+            'option',
+            { value: 'pack' },
+            'per ' + (String(baseUnit).toLowerCase() === 'pack' ? 'pack' : baseUnit)
+          )
+        : null
+    );
+    const unitChip = h('label', { class: 'unit-chip' }, unitSelect, icon('chevron'));
+    const priceRow = h('div', { class: 'price-row' }, priceInput, unitChip);
+    const priceLabel = h('span', { class: 'field-label' }, priceFieldLabel(checked));
+
+    const estimateSummary = h('summary', { class: 'estimate-summary' });
+    const estimateDetail = h('p', { class: 'estimate-detail' });
+    const estimateNote = h(
+      'details',
+      { class: 'estimate-note' },
+      estimateSummary,
+      estimateDetail
+    );
+
+    function setEstimateNote(shortLabel, longText) {
+      estimateSummary.textContent = '';
+      estimateSummary.appendChild(document.createTextNode(shortLabel));
+      estimateSummary.appendChild(icon('help'));
+      estimateDetail.textContent = longText || '';
+      estimateNote.hidden = !longText;
+    }
+
+    setEstimateNote(
+      checked && entry.actual != null
+        ? 'Actual'
+        : entry.est == null
+          ? 'No estimate'
+          : 'Estimate',
+      sourceText(entry)
     );
 
     const qtyInput = h('input', {
       class: 'qty-input',
       type: 'text',
-      inputmode: 'numeric',
-      value: String(qty),
+      inputmode: isWeightMode() ? 'decimal' : 'numeric',
+      value: formatQtyText(toDisplayQty(qty, baseUnit)),
       'aria-label': 'Quantity',
       autocomplete: 'off',
     });
@@ -1240,62 +1659,52 @@
       { class: 'qty-step', type: 'button', 'aria-label': 'Increase quantity' },
       icon('plus')
     );
-    const qtyPresetWrap = h('div', { class: 'qty-presets' });
+    const qtyLabel = h('span', { class: 'field-label' }, 'Quantity');
     const lineTotal = h('p', { class: 'line-total' });
     const qtyBlock = h(
       'div',
       { class: 'qty-block' },
-      h('span', { class: 'field-label' }, 'Quantity'),
+      qtyLabel,
       h('div', { class: 'qty-row' }, qtyMinus, qtyInput, qtyPlus),
-      qtyPresetWrap,
       lineTotal
     );
 
-    function presetLabel(value) {
-      const k = core.keyOf(nameInput.value);
-      if (/(^| )eggs?( |$)|itlog/.test(k)) {
-        if (value === 12) return 'Dozen 12';
-        if (value === 30) return 'Tray 30';
-      }
-      return '×' + value;
+    function currentUnit() {
+      return unitForName(nameInput.value) || baseUnit;
     }
 
-    function setQty(value) {
-      const n = Math.round(Number(value));
-      qty = Number.isFinite(n) && n > 0 ? Math.min(999, n) : 1;
-      qtyInput.value = String(qty);
-      renderQtyPresets();
+    function setQty(value, unit) {
+      const u = unit || currentUnit();
+      const weightOn = isWeightMode();
+      const canonical = weightOn
+        ? toCanonicalQty(Number(value), u)
+        : Math.round(Number(value));
+      qty =
+        Number.isFinite(canonical) && canonical > 0
+          ? Math.min(maxQtyFor(u, priceUnit), canonical)
+          : 1;
+      qtyInput.value = formatQtyText(toDisplayQty(qty, u));
       refresh();
     }
 
-    function renderQtyPresets() {
-      qtyPresetWrap.textContent = '';
-      qtyPresets(nameInput.value).forEach(function (value) {
-        const button = h(
-          'button',
-          {
-            class: 'qty-preset' + (value === qty ? ' on' : ''),
-            type: 'button',
-            'aria-pressed': value === qty ? 'true' : 'false',
-          },
-          presetLabel(value)
-        );
-        button.addEventListener('click', function () { setQty(value); });
-        qtyPresetWrap.appendChild(button);
-      });
-    }
-
-    qtyMinus.addEventListener('click', function () { setQty(qty - 1); });
-    qtyPlus.addEventListener('click', function () { setQty(qty + 1); });
+    qtyMinus.addEventListener('click', function () {
+      const u = currentUnit();
+      setQty(toDisplayQty(qty, u) - 1, u);
+    });
+    qtyPlus.addEventListener('click', function () {
+      const u = currentUnit();
+      setQty(toDisplayQty(qty, u) + 1, u);
+    });
     qtyInput.addEventListener('input', function () {
       const n = Number(qtyInput.value);
       if (Number.isFinite(n) && n > 0) {
-        qty = Math.min(999, Math.round(n));
-        renderQtyPresets();
+        const u = currentUnit();
+        const canonical = isWeightMode() ? toCanonicalQty(n, u) : Math.round(n);
+        qty = Math.min(maxQtyFor(u, priceUnit), canonical);
         refresh();
       }
     });
-    qtyInput.addEventListener('blur', function () { setQty(qtyInput.value); });
+    qtyInput.addEventListener('blur', function () { setQty(qtyInput.value, currentUnit()); });
 
     const segToday = h(
       'button',
@@ -1383,13 +1792,57 @@
     if (entry.pack) packDetails.open = true;
 
     function refresh() {
-      const price = core.parsePrice(priceInput.value);
-      const currentUnit = unitForName(nameInput.value) || entry.unit;
+      const unit = currentUnit();
+      const weightOn = isWeightMode();
+      const pieceOn = isPieceMode(unit);
+      const displayUnit = displayUnitFor();
+      const decimals = priceDecimalsFor(displayUnit || priceUnit || unit);
+      const displayPrice = core.parsePrice(priceInput.value, decimals);
+      const canonicalPrice = weightOn
+        ? toCanonicalPrice(displayPrice, unit)
+        : displayPrice;
+      const price = canonicalPrice == null ? null : core.round2(canonicalPrice);
+      const displayQty = Number(qtyInput.value);
+      const canonicalQty = weightOn
+        ? toCanonicalQty(displayQty, unit)
+        : Math.round(displayQty);
+      const effectiveQty =
+        Number.isFinite(canonicalQty) && canonicalQty > 0 ? canonicalQty : qty;
+      const shownQty =
+        Number.isFinite(displayQty) && displayQty > 0
+          ? weightOn
+            ? displayQty
+            : Math.round(displayQty)
+          : toDisplayQty(effectiveQty, unit);
       const effectiveBasis =
-        pricedPer || (isPieceUnit(currentUnit) ? 'piece' : 'pack');
-      const differs = (price == null ? null : price) !== (originalPrice == null ? null : originalPrice);
+        pricedPer || (pieceOn ? 'piece' : 'pack');
+      const differs =
+        (price == null ? null : price) !== (originalPrice == null ? null : originalPrice) ||
+        (price != null && currentBasis(unit) !== originalBasis);
       segWrap.hidden = checked || !differs;
-      priceLabel.textContent = priceFieldLabel(currentUnit, checked, pricedPer);
+      priceLabel.textContent = priceFieldLabel(checked);
+      unitSelect.value = core.isPieceUnit(priceUnit)
+        ? 'pc'
+        : core.isWeightUnit(priceUnit)
+          ? weightUnitLabel(priceUnit)
+          : hasBaseMode
+            ? 'pack'
+            : 'pc';
+
+      qtyLabel.textContent = weightOn
+        ? 'Quantity (' + weightUnitLabel(displayUnit || unit) + ')'
+        : 'Quantity';
+      qtyInput.setAttribute(
+        'aria-label',
+        weightOn
+          ? 'Quantity in ' + weightUnitLabel(displayUnit || unit)
+          : 'Quantity'
+      );
+      qtyInput.setAttribute(
+        'inputmode',
+        weightOn ? 'decimal' : 'numeric'
+      );
+
       basisPiece.classList.toggle('on', effectiveBasis === 'piece');
       basisPack.classList.toggle('on', effectiveBasis === 'pack');
       basisPiece.setAttribute(
@@ -1406,14 +1859,21 @@
         lineTotal.textContent = 'Add a price to see the line total.';
       } else {
         lineTotal.appendChild(
-          document.createTextNode(qty + ' × ' + core.formatPeso(price) + ' = ')
+          document.createTextNode(
+            formatQtyText(shownQty) +
+              ' × ' +
+              formatUnitMoney(displayPrice, displayUnit || priceUnit || unit) +
+              ' = '
+          )
         );
-        lineTotal.appendChild(h('b', {}, core.formatPeso(core.round2(price * qty))));
+        lineTotal.appendChild(
+          h('b', {}, core.formatPeso(core.round2(price * effectiveQty)))
+        );
       }
 
       const meal = core.mealCostForEntry({
         unitPrice: price,
-        unit: currentUnit,
+        unit: pieceOn ? 'pc' : unit,
         pricedPer: pricedPer,
         piecesPerPack: core.parsePrice(pppInput.value),
         piecesPerMeal: core.parsePrice(ppmInput.value),
@@ -1437,22 +1897,191 @@
       }
     }
 
-    const steps = [-5, -1, 1, 5].map(function (amount) {
-      const label = (amount > 0 ? '+' : '−') + Math.abs(amount);
-      const button = h(
-        'button',
-        { class: 'step-btn', type: 'button', 'data-step': amount },
-        label
+    function setTargetPrice(target, saved) {
+      const unit = currentUnit();
+      const basis = target === 'pc' ? 'pc' : target === 'weight' ? 'weight' : 'base';
+      let price = saved ? saved.price : null;
+      let source = saved ? saved.source || null : null;
+
+      if (!checked && price == null) {
+        const found = core.estimateFor({
+          name: nameInput.value.trim(),
+          storeId: currentStoreId(),
+          history: state.history,
+          catalogItems: CATALOG,
+          unitBasis: basis,
+        });
+        price = found.price;
+        source = found.source;
+      }
+
+      if (price == null) {
+        priceInput.value = '';
+        liveSource = null;
+        const short = checked ? 'Actual' : 'No estimate';
+        if (target === 'pc') {
+          setEstimateNote(
+            short,
+            checked
+              ? 'Enter the actual price each.'
+              : 'No per-piece estimate yet. Enter the price each.'
+          );
+        } else if (target === 'weight') {
+          const label = isHundredGramUnit(priceUnit)
+            ? 'per 100g'
+            : isGramUnit(priceUnit)
+              ? 'per g'
+              : 'per kg';
+          setEstimateNote(
+            short,
+            checked
+              ? 'Enter the actual price ' + label + '.'
+              : 'No estimate ' + label + ' yet. Enter the price ' + label + '.'
+          );
+        } else {
+          setEstimateNote(
+            short,
+            checked
+              ? 'Enter the actual price per ' + baseUnit + '.'
+              : 'Enter the price per ' + baseUnit + '.'
+          );
+        }
+        return;
+      }
+
+      liveSource = source || { type: 'typed', at: Date.now() };
+      priceInput.value =
+        target === 'weight'
+          ? inputPriceValue(toDisplayPrice(price, unit))
+          : inputPriceValue(price);
+      setEstimateNote(
+        checked ? 'Actual' : 'Estimate',
+        sourceText({
+          checked: checked,
+          actual: checked ? price : null,
+          est: price,
+          estSource: liveSource,
+        })
       );
-      button.addEventListener('click', function () {
-        const current = core.parsePrice(priceInput.value) || 0;
-        const next = Math.max(0, Math.round((current + amount) * 100) / 100);
-        priceTouched = true;
-        priceInput.value = String(next);
-        refresh();
-      });
-      return button;
+    }
+
+    function setPriceUnit(next) {
+      const unit = currentUnit();
+      const wasWeight = isWeightMode();
+      const wasPiece = core.isPieceUnit(priceUnit);
+      const wasBase = hasBaseMode && priceUnit == null;
+      const nextIsWeight = core.isWeightUnit(next);
+      const nextIsPiece = core.isPieceUnit(next);
+      const nextIsBase = next === 'base';
+
+      if (
+        (wasWeight && nextIsWeight && next === priceUnit) ||
+        (wasPiece && nextIsPiece) ||
+        (wasBase && nextIsBase)
+      ) {
+        return;
+      }
+
+      // Remember the basis we are leaving so it can be restored later.
+      if (wasWeight) {
+        const decimals = priceDecimalsFor(displayUnitFor() || unit);
+        const canonicalPrice = toCanonicalPrice(
+          core.parsePrice(priceInput.value, decimals),
+          unit
+        );
+        const canonicalQty = toCanonicalQty(Number(qtyInput.value), unit);
+        savedWeight = {
+          price: canonicalPrice,
+          qty:
+            Number.isFinite(canonicalQty) && canonicalQty > 0
+              ? Math.min(maxQtyFor(unit, priceUnit), canonicalQty)
+              : qty,
+          unit: priceUnit,
+          source: liveSource,
+        };
+      } else if (wasPiece) {
+        savedPiece = {
+          price: core.parsePrice(priceInput.value),
+          qty: Math.max(
+            1,
+            Math.min(999, Math.round(Number(qtyInput.value) || qty || 1))
+          ),
+          source: liveSource,
+        };
+      } else if (wasBase) {
+        savedBase = {
+          price: core.parsePrice(priceInput.value),
+          qty: Math.max(
+            1,
+            Math.min(999, Math.round(Number(qtyInput.value) || qty || 1))
+          ),
+          source: liveSource,
+        };
+      }
+
+      if (nextIsWeight && wasWeight) {
+        // kg <-> g: convert both values, keeping the same price source.
+        priceUnit = next;
+        qty = savedWeight.qty;
+        qtyInput.value = formatQtyText(toDisplayQty(qty, unit));
+        priceInput.value = inputPriceValue(toDisplayPrice(savedWeight.price, unit));
+      } else if (nextIsWeight) {
+        priceUnit = next;
+        qty = savedWeight && savedWeight.qty > 0 ? savedWeight.qty : 1;
+        qtyInput.value = formatQtyText(toDisplayQty(qty, unit));
+        setTargetPrice('weight', savedWeight);
+      } else if (nextIsPiece) {
+        priceUnit = 'pc';
+        qty = savedPiece && savedPiece.qty > 0 ? savedPiece.qty : 1;
+        qtyInput.value = String(qty);
+        setTargetPrice('pc', savedPiece);
+      } else if (nextIsBase) {
+        priceUnit = null;
+        qty =
+          savedBase && savedBase.qty > 0
+            ? savedBase.qty
+            : Math.max(
+                1,
+                Math.min(999, Math.round(Number(qtyInput.value) || qty || 1))
+              );
+        qtyInput.value = String(qty);
+        setTargetPrice('base', savedBase);
+      }
+
+      renderSteps();
+      refresh();
+    }
+
+    unitSelect.addEventListener('change', function () {
+      setPriceUnit(unitSelect.value === 'pack' ? 'base' : unitSelect.value);
     });
+
+    const stepsWrap = h('div', { class: 'steps' });
+
+    function renderSteps() {
+      stepsWrap.textContent = '';
+      const gram = isWeightMode() && isGramUnit(priceUnit);
+      const amounts = gram ? [-0.05, -0.01, 0.01, 0.05] : [-5, -1, 1, 5];
+      amounts.forEach(function (amount) {
+        const button = h(
+          'button',
+          { class: 'step-btn', type: 'button', 'data-step': amount },
+          (amount > 0 ? '+' : '−') + Math.abs(amount).toFixed(gram ? 2 : 0)
+        );
+        button.addEventListener('click', function () {
+          const unit = currentUnit();
+          const displayUnit = displayUnitFor(unit);
+          const decimals = priceDecimalsFor(displayUnit || unit);
+          const factor = Math.pow(10, decimals);
+          const current = core.parsePrice(priceInput.value, decimals) || 0;
+          const next = Math.max(0, Math.round((current + amount) * factor) / factor);
+          priceTouched = true;
+          priceInput.value = String(next);
+          refresh();
+        });
+        stepsWrap.appendChild(button);
+      });
+    }
 
     priceInput.addEventListener('input', function () {
       priceTouched = true;
@@ -1461,7 +2090,9 @@
     pppInput.addEventListener('input', refresh);
     ppmInput.addEventListener('input', refresh);
     nameInput.addEventListener('input', function () {
-      renderQtyPresets();
+      const unit = currentUnit();
+      if (!priceUnit && core.isWeightUnit(unit)) priceUnit = weightUnitLabel(unit);
+      renderSteps();
       const autoReprice =
         !checked &&
         !priceTouched &&
@@ -1472,14 +2103,20 @@
           storeId: currentStoreId(),
           history: state.history,
           catalogItems: CATALOG,
+          unitBasis: currentBasis(unit),
         });
-        priceInput.value = found.price == null ? '' : String(found.price);
+        priceInput.value = inputPriceValue(
+          toDisplayPrice(found.price, unit)
+        );
         liveSource = found.source;
-        sourceNote.textContent = sourceText({
-          checked: false,
-          est: found.price,
-          estSource: found.source,
-        });
+        setEstimateNote(
+          found.price == null ? 'No estimate' : 'Estimate',
+          sourceText({
+            checked: false,
+            est: found.price,
+            estSource: found.source,
+          })
+        );
       }
       refresh();
     });
@@ -1496,11 +2133,21 @@
           { class: 'recent' },
           h('p', { class: 'recent-title' }, 'Your recent prices'),
           recentPoints.map(function (p) {
+            const pointSuffix =
+              p.unitBasis === 'pc'
+                ? ' / pc'
+                : p.unitBasis === 'weight' || core.isWeightUnit(baseUnit)
+                  ? ' / ' + weightUnitLabel(baseUnit || 'kg')
+                  : '';
             return h(
               'div',
               { class: 'recent-row' },
               h('span', {}, storeName(p.storeId) + ' · ' + core.relativeAge(p.at)),
-              h('b', {}, core.formatPeso(p.price))
+              h(
+                'b',
+                {},
+                core.formatPeso(p.price) + pointSuffix
+              )
             );
           })
         )
@@ -1527,9 +2174,9 @@
         'div',
         { class: 'price-edit' },
         priceLabel,
-        priceInput,
-        h('div', { class: 'steps' }, steps),
-        sourceNote
+        priceRow,
+        stepsWrap,
+        estimateNote
       ),
       qtyBlock,
       segWrap,
@@ -1550,15 +2197,37 @@
 
       const newKey = core.keyOf(name);
       const nameChanged = newKey !== entry.key;
-      const price = core.parsePrice(priceInput.value);
-      const changed = (price == null ? null : price) !== (originalPrice == null ? null : originalPrice);
-      const qtyValue = Math.round(Number(qtyInput.value));
-      qty = Number.isFinite(qtyValue) && qtyValue > 0 ? Math.min(999, qtyValue) : qty;
+      const finalUnit = unitForName(name) || baseUnit;
+      const finalPriceUnit = normalizePriceUnit(priceUnit);
+      const weightOn = core.isWeightUnit(finalPriceUnit);
+      const decimals = priceDecimalsFor(finalPriceUnit || finalUnit);
+      const canonicalPrice = weightOn
+        ? toCanonicalPrice(
+            core.parsePrice(priceInput.value, decimals),
+            finalUnit
+          )
+        : core.parsePrice(priceInput.value, decimals);
+      const price =
+        canonicalPrice == null ? null : core.round2(canonicalPrice);
+      const finalBasis = entryBasisFor(finalUnit, finalPriceUnit);
+      const changed =
+        (price == null ? null : price) !== (originalPrice == null ? null : originalPrice) ||
+        finalBasis !== originalBasis;
+      const canonicalQty = weightOn
+        ? toCanonicalQty(Number(qtyInput.value), finalUnit)
+        : Math.round(Number(qtyInput.value));
+      qty =
+        Number.isFinite(canonicalQty) && canonicalQty > 0
+          ? Math.min(maxQtyFor(finalUnit, finalPriceUnit), canonicalQty)
+          : qty;
 
       entry.name = name;
       entry.key = newKey;
-      entry.qty = qty;
-      entry.unit = unitForName(name) || entry.unit;
+      entry.qty = weightOn || (!finalPriceUnit && core.isWeightUnit(finalUnit))
+        ? qty
+        : Math.round(qty);
+      entry.unit = finalUnit;
+      entry.priceUnit = finalPriceUnit;
 
       if (entry.checked) {
         entry.actual = price;
@@ -1568,9 +2237,9 @@
           entry.estSource = null;
         } else if (changed) {
           if (applyMode === 'normal') {
-            addPricePoint(name, newKey, currentStoreId(), price);
+            addPricePoint(name, newKey, currentStoreId(), price, null, finalBasis);
             entry.estSource = { type: 'store', at: Date.now(), storeId: currentStoreId() };
-          } else if (nameChanged && !priceTouched && liveSource) {
+          } else if (!priceTouched && liveSource && (nameChanged || finalBasis !== originalBasis)) {
             entry.estSource = liveSource;
           } else {
             entry.estSource = { type: 'today', at: Date.now() };
@@ -1591,13 +2260,14 @@
             }
           : null;
       rememberPack(newKey, entry.pack);
+      rememberUnitToken(newKey, currentStoreId(), entry.priceUnit, entry.unit);
 
       save();
       closeSheet();
       render();
     });
 
-    renderQtyPresets();
+    renderSteps();
     refresh();
     openSheet(h('div', {}, sheetHead(checked ? 'Actual price' : 'Edit item'), form));
   }
@@ -1681,6 +2351,7 @@
         danger: true,
         onConfirm: function () {
           state.stores = state.stores.filter(function (s) { return s.id !== store.id; });
+          if (state.units) delete state.units[store.id];
           const fallbackId = state.stores[0].id;
           if (state.list.storeId === store.id) state.list.storeId = fallbackId;
           if (state.settings.storeId === store.id) state.settings.storeId = fallbackId;
@@ -1941,7 +2612,9 @@
           bought +
             ' item' +
             (bought === 1 ? '' : 's') +
-            (units !== bought ? ' · ' + units + ' units' : '')
+            (Number.isInteger(units) && units !== bought
+              ? ' · ' + units + ' unit' + (units === 1 ? '' : 's')
+              : '')
         )
       ),
       h('div', { class: 'finish-row' }, h('span', {}, 'Actual total'), h('b', {}, core.formatPeso(totals.actual))),
@@ -1989,7 +2662,14 @@
         if (unit != null && line != null) {
           actualTotal += line;
           // History stores the unit price, never the line total.
-          addPricePoint(entry.name, entry.key, currentStoreId(), unit, now);
+          addPricePoint(
+            entry.name,
+            entry.key,
+            currentStoreId(),
+            unit,
+            now,
+            entryUnitBasis(entry)
+          );
         }
       });
       actualTotal = core.round2(actualTotal);
@@ -2012,6 +2692,8 @@
               price: unit,
               qty: entry.qty || 1,
               lineTotal: amount,
+              unit: entry.unit || null,
+              priceUnit: entry.priceUnit || null,
             };
           }),
         });
@@ -2211,6 +2893,20 @@
       const receiptRows = items.map(function (item) {
         const qty = Number(item.qty) > 0 ? Number(item.qty) : 1;
         const unit = numOrNull(item.price);
+        const baseUnit = item.unit ? String(item.unit) : null;
+        const priceUnit = normalizePriceUnit(item.priceUnit);
+        const weightDisplay = core.isWeightUnit(priceUnit)
+          ? priceUnit
+          : !priceUnit && core.isWeightUnit(baseUnit)
+            ? baseUnit
+            : null;
+        const weightBase = weightDisplay ? canonicalWeightUnit(baseUnit) : null;
+        const shownQty = weightDisplay
+          ? core.convertQtyUnit(qty, weightBase, weightDisplay)
+          : qty;
+        const shownUnit = weightDisplay
+          ? core.convertPriceUnit(unit, weightBase, weightDisplay)
+          : unit;
         const line =
           numOrNull(item.lineTotal) != null
             ? Number(item.lineTotal)
@@ -2229,7 +2925,13 @@
           h(
             'span',
             { class: 'receipt-sub' },
-            unit == null ? 'unpriced' : qty + ' × ' + core.formatPeso(unit) + ' each'
+            unit == null
+              ? 'unpriced'
+              : formatQtyText(shownQty) +
+                  ' × ' +
+                  formatUnitMoney(shownUnit, weightDisplay || priceUnit || baseUnit) +
+                  ' ' +
+                  unitEachLabel(baseUnit, null, priceUnit)
           )
         );
       });
@@ -2241,27 +2943,42 @@
         'Copy items to current list'
       );
       copyBtn.addEventListener('click', function () {
-        const existingKeys = new Set(state.list.entries.map(function (e) { return e.key; }));
+        const existingKeys = new Set(
+          state.list.entries.map(function (e) {
+            return e.key + '|' + (entryBasisFor(e.unit, e.priceUnit) || '');
+          })
+        );
         let added = 0;
         items.forEach(function (item) {
           const name = String(item.name || '').trim();
           const key = core.keyOf(name);
-          if (!key || existingKeys.has(key)) return;
-          existingKeys.add(key);
+          const tripUnit = item.unit ? String(item.unit) : unitForName(name);
+          const tripPriceUnit = normalizePriceUnit(item.priceUnit);
+          const tripBasis = entryBasisFor(tripUnit, tripPriceUnit);
+          const dedupeKey = key + '|' + (tripBasis || '');
+          if (!key || existingKeys.has(dedupeKey)) return;
+          existingKeys.add(dedupeKey);
           const found = core.estimateFor({
             name: name,
             storeId: currentStoreId(),
             history: state.history,
             catalogItems: CATALOG,
+            unitBasis: tripBasis,
           });
           const rememberedPack =
             state.packs && state.packs[key] ? normalizePack(state.packs[key]) : null;
+          const tripQty = Number(item.qty) > 0 ? Number(item.qty) : 1;
+          const isWeightMode =
+            core.isWeightUnit(tripPriceUnit) || (!tripPriceUnit && core.isWeightUnit(tripUnit));
           state.list.entries.push({
             id: uid('e'),
             name: name,
             key: key,
-            qty: Number(item.qty) > 0 ? Math.min(999, Math.round(Number(item.qty))) : 1,
-            unit: unitForName(name),
+            qty: isWeightMode
+              ? Math.min(maxQtyFor(tripUnit, tripPriceUnit), tripQty)
+              : Math.min(999, Math.round(tripQty)),
+            unit: tripUnit,
+            priceUnit: tripPriceUnit,
             est: found.price,
             estSource: found.source,
             actual: null,
@@ -2327,7 +3044,9 @@
                 items.length +
                   ' item' +
                   (items.length === 1 ? '' : 's') +
-                  (units !== items.length ? ' · ' + units + ' units' : '')
+                  (Number.isInteger(units) && units !== items.length
+                    ? ' · ' + units + ' unit' + (units === 1 ? '' : 's')
+                    : '')
               )
             )
           ),
@@ -2341,21 +3060,54 @@
 
   function renderPriceTrends() {
     const groups = new Map();
+    const basesByKey = new Map();
     state.history.forEach(function (point) {
       const key = point.key || core.keyOf(point.name);
       if (!key) return;
-      let list = groups.get(key);
-      if (!list) {
-        list = [];
-        groups.set(key, list);
+      const defaultUnit = unitForName(point.name);
+      const basis =
+        point.unitBasis === 'weight' || point.unitBasis === 'pc'
+          ? point.unitBasis
+          : core.unitBasisFor(defaultUnit);
+      let set = basesByKey.get(key);
+      if (!set) {
+        set = new Set();
+        basesByKey.set(key, set);
       }
-      list.push(point);
+      if (basis) set.add(basis);
+    });
+
+    state.history.forEach(function (point) {
+      const key = point.key || core.keyOf(point.name);
+      if (!key) return;
+      const defaultUnit = unitForName(point.name);
+      const basis =
+        point.unitBasis === 'weight' || point.unitBasis === 'pc'
+          ? point.unitBasis
+          : core.unitBasisFor(defaultUnit);
+      const groupKey = key + '|' + (basis || '');
+      let list = groups.get(groupKey);
+      if (!list) {
+        list = { key: key, basis: basis, points: [] };
+        groups.set(groupKey, list);
+      }
+      list.points.push(point);
     });
 
     const items = Array.from(groups.values())
-      .map(function (points) {
-        points.sort(function (a, b) { return b.at - a.at; });
-        return { name: points[0].name, points: points };
+      .map(function (group) {
+        group.points.sort(function (a, b) { return b.at - a.at; });
+        const bases = basesByKey.get(group.key);
+        const mixed = bases && bases.size > 1;
+        const baseName = group.points[0].name;
+        const defaultBasis = core.unitBasisFor(unitForName(baseName));
+        const unitTag =
+          group.basis === 'pc' && (mixed || defaultBasis !== 'pc')
+            ? ' · per pc'
+            : group.basis === 'weight' && (mixed || defaultBasis !== 'weight')
+              ? ' · per kg'
+              : '';
+        return { name: baseName + unitTag, rawName: baseName, basis: group.basis, points: group.points };
       })
       .sort(function (a, b) { return b.points[0].at - a.points[0].at; });
 
@@ -2760,11 +3512,16 @@
         {},
         'Every price shows its source and age. Old prices look old. DA and “Typical price” entries are bundled samples, not live store prices.'
       ),
-      h('h3', {}, 'Quantity and packs'),
+      h('h3', {}, 'Quantity, units and per piece'),
       h(
         'p',
         {},
-        'Open an item and use the quantity stepper or presets (for eggs: 6, a dozen, or a 30-piece tray). The line total and the trip total scale automatically. Price history keeps the price per unit, not the line total.'
+        'Open an item and use the quantity stepper or type a number. The live line total under the quantity and the trip total scale automatically. Price history keeps the price per unit, not the line total.'
+      ),
+      h(
+        'p',
+        {},
+        'Tap the unit chip next to the price to choose each, per kg, per 100g, or the item’s per-pack unit. Switching per kg ↔ per 100g converts price and quantity together (₱110/kg becomes ₱11 per 100g, and 1 kg becomes 10 × 100g). The chosen unit is remembered for that item at that store. Unit hints in quick-add still work: “banana pc”, “3 bananas”, “2 kg rice”, or “500g ham”. Per-piece, per-kg, and per-pack prices are kept apart.'
       ),
       h('h3', {}, 'Cost per meal'),
       h(

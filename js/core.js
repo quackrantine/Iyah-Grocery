@@ -27,8 +27,11 @@
     return norm(name);
   }
 
-  /** "₱45" / "45.50" / "1,200" / "" -> number or null. */
-  function parsePrice(raw) {
+  /**
+   * "₱45" / "45.50" / "1,200" / "" -> number or null.
+   * `maxDecimals` defaults to 2; per-gram prices can pass 3.
+   */
+  function parsePrice(raw, maxDecimals) {
     if (raw == null) return null;
     let s = String(raw).trim();
     if (!s) return null;
@@ -49,21 +52,28 @@
     if (!/^-?\d*\.?\d+$/.test(s)) return null;
     const n = Number(s);
     if (!isFinite(n) || n < 0) return null;
-    return Math.round(n * 100) / 100;
+    const places = maxDecimals == null ? 2 : Math.max(0, Math.min(6, maxDecimals));
+    const factor = Math.pow(10, places);
+    return Math.round(n * factor) / factor;
   }
 
-  /** Display money: ₱1,234 or ₱16.90. */
-  function formatPeso(n) {
+  /**
+   * Display money: ₱1,234 or ₱16.90.
+   * `maxDecimals` defaults to 2; per-gram prices can pass 3.
+   */
+  function formatPeso(n, maxDecimals) {
     if (n == null || !isFinite(n)) return '—';
-    const rounded = Math.round(Number(n) * 100) / 100;
+    const max = maxDecimals == null ? 2 : Math.max(0, Math.min(6, maxDecimals));
+    const factor = Math.pow(10, max);
+    const rounded = Math.round(Number(n) * factor) / factor;
     const hasCents = Math.abs(rounded % 1) > 0.0001;
     const sign = rounded < 0 ? '-' : '';
     return (
       sign +
       '₱' +
       Math.abs(rounded).toLocaleString('en-PH', {
-        minimumFractionDigits: hasCents ? 2 : 0,
-        maximumFractionDigits: 2,
+        minimumFractionDigits: hasCents ? Math.min(2, max) : 0,
+        maximumFractionDigits: max,
       })
     );
   }
@@ -101,6 +111,138 @@
     return d.getTime();
   }
 
+  function isPieceUnit(unit) {
+    const u = String(unit == null ? '' : unit).trim().toLowerCase();
+    return u === 'pc' || u === 'pcs' || u === 'piece' || u === 'pieces';
+  }
+
+  /** Grams in one of the supported weight units, or null for other units. */
+  function weightGramsPerUnit(unit) {
+    const u = String(unit == null ? '' : unit).trim().toLowerCase();
+    if (u === '100g' || u === '100 g' || u === 'per 100g' || u === 'per 100 g') return 100;
+    if (u === 'g' || u === 'gram' || u === 'grams') return 1;
+    if (u === 'kg' || u === 'kilo' || u === 'kilos' || u === 'kilogram' || u === 'kilograms') {
+      return 1000;
+    }
+    return null;
+  }
+
+  function isWeightUnit(unit) {
+    return weightGramsPerUnit(unit) != null;
+  }
+
+  /**
+   * Canonical pricing basis for separating weight (`kg`/`g`) and per-piece (`pc`)
+   * price history: returns `'weight'`, `'pc'`, or `null` (for pack/can/etc.).
+   */
+  function unitBasisFor(unit, priceUnit) {
+    if (priceUnit === 'pc' || isPieceUnit(priceUnit)) return 'pc';
+    if (isWeightUnit(priceUnit)) return 'weight';
+    if (isPieceUnit(unit)) return 'pc';
+    if (isWeightUnit(unit)) return 'weight';
+    if (!unit) return 'pc';
+    return null;
+  }
+
+  const NON_PIECE_LEADING_UNITS =
+    /^(kg|kilo|kilos|kilogram|kilograms|g|gram|grams|ml|l|liter|liters|pack|packs|can|cans|jar|jars|bottle|bottles|loaf|loaves|box|boxes|bar|bars|roll|rolls|tub|tubs|sachet|sachets|bundle|bundles|tray|trays|dozen)$/i;
+
+  /**
+   * Parse optional unit hints and leading counts from quick-add input, e.g.:
+   * - "banana pc" / "banana (pc)" / "banana each" -> qty 1, priceUnit 'pc', pieceHint true
+   * - "3 bananas" / "4x banana" -> qty 3/4, pieceHint true
+   * - "5 pcs tomatoes" -> qty 5, explicitPiece true, pieceHint true
+   * - "mango g" / "500g mango" / "2 kg rice" -> weight qty (canonical kg) + priceUnit 'g'|'kg'
+   * Leaves hyphenated names ("3-in-1 coffee") intact.
+   */
+  function parseQuickAdd(raw) {
+    let text = String(raw == null ? '' : raw).trim().replace(/\s+/g, ' ');
+    if (!text) {
+      return {
+        name: '',
+        qty: 1,
+        priceUnit: null,
+        pieceHint: false,
+        explicitPiece: false,
+        weightHint: null,
+      };
+    }
+
+    let qty = 1;
+    let pieceHint = false;
+    let explicitPiece = false;
+    let weightHint = null;
+
+    const trailingWeight = text.match(
+      /^(.*?)\s*(?:\((kg|kilos?|kilograms?|g|grams?)\)|(?:\/|\s)\s*(kg|kilos?|kilograms?|g|grams?))$/i
+    );
+    if (trailingWeight && trailingWeight[1] && trailingWeight[1].trim()) {
+      const unitToken = trailingWeight[2] || trailingWeight[3];
+      text = trailingWeight[1].trim();
+      weightHint = weightGramsPerUnit(unitToken) === 1 ? 'g' : 'kg';
+    } else {
+      const trailingPiece = text.match(
+        /^(.*?)\s*(?:\((pcs?|pieces?|each)\)|(?:\/|\s)\s*(pcs?|pieces?|each))$/i
+      );
+      if (trailingPiece && trailingPiece[1] && trailingPiece[1].trim()) {
+        text = trailingPiece[1].trim();
+        pieceHint = true;
+        explicitPiece = true;
+      }
+    }
+
+    const leadingWeight = text.match(
+      /^(\d+(?:\.\d+)?)\s*(kg|kilos?|kilograms?|g|grams?)\s+(.+)$/i
+    );
+    if (leadingWeight && leadingWeight[3] && leadingWeight[3].trim()) {
+      const amount = Number(leadingWeight[1]);
+      const unitToken = leadingWeight[2];
+      const wUnit = weightGramsPerUnit(unitToken) === 1 ? 'g' : 'kg';
+      const rest = leadingWeight[3].trim();
+      if (isFinite(amount) && amount > 0 && !/^in\b/i.test(rest.split(/\s+/)[0])) {
+        const canonical = convertQtyUnit(amount, wUnit, 'kg');
+        if (canonical > 0) {
+          qty = Math.min(1000, canonical);
+          text = rest;
+          weightHint = wUnit;
+          pieceHint = false;
+          explicitPiece = false;
+        }
+      }
+    } else {
+      const leading = text.match(/^(\d+)\s*(?:[x×]\s*|\s+)(?:(pcs?|pieces?|each)\s+)?(.+)$/i);
+      if (leading) {
+        const n = Math.round(Number(leading[1]));
+        const hasPieceWord = !!leading[2];
+        const rest = leading[3].trim();
+        const firstWord = rest.split(/\s+/)[0];
+        if (
+          n > 0 &&
+          rest &&
+          !/^in\b/i.test(firstWord) &&
+          (hasPieceWord || !NON_PIECE_LEADING_UNITS.test(firstWord))
+        ) {
+          qty = Math.min(999, n);
+          text = rest;
+          if (!weightHint) {
+            pieceHint = true;
+            if (hasPieceWord) explicitPiece = true;
+          }
+        }
+      }
+    }
+
+    const priceUnit = weightHint || (explicitPiece ? 'pc' : null);
+    return {
+      name: text,
+      qty: qty,
+      priceUnit: priceUnit,
+      pieceHint: pieceHint,
+      explicitPiece: explicitPiece,
+      weightHint: weightHint,
+    };
+  }
+
   function daMatch(name, daItems) {
     const key = keyOf(name);
     if (!key || !Array.isArray(daItems)) return null;
@@ -111,12 +253,39 @@
     return null;
   }
 
+  function historyPointBasis(point, catalogMatch) {
+    if (point && (point.unitBasis === 'weight' || point.unitBasis === 'pc')) {
+      return point.unitBasis;
+    }
+    if (point && point.unit) {
+      const fromPoint = unitBasisFor(point.unit, point.priceUnit);
+      if (fromPoint) return fromPoint;
+    }
+    if (catalogMatch && catalogMatch.unit) {
+      return unitBasisFor(catalogMatch.unit);
+    }
+    return null;
+  }
+
+  function pointMatchesBasis(point, targetBasis, catalogMatch) {
+    if (!targetBasis) return true;
+    const pointBasis = historyPointBasis(point, catalogMatch);
+    if (targetBasis === 'base') return pointBasis == null;
+    if (pointBasis) return pointBasis === targetBasis;
+    // Legacy untagged points without a catalog match belonged to default per-piece/unit entry.
+    return targetBasis !== 'weight';
+  }
+
   /**
    * Max-estimate selection, freshest source first:
    * 1. most recent price for this item at this store
    * 2. highest of the last 3 prices for this item (any store)
    * 3. top of the bundled catalog range (DA raw goods or common staples)
    * 4. blank
+   *
+   * When `unitBasis` (or `unit`/`priceUnit`) is `'weight'` or `'pc'`, history
+   * and catalog fallbacks stay isolated by basis so piece and per-kg prices
+   * never overwrite each other.
    *
    * Catalog items may carry `source: 'da' | 'common'`; items without one are
    * treated as DA for backwards compatibility.
@@ -130,9 +299,31 @@
     const key = keyOf(name);
     if (!key) return { price: null, source: null };
 
+    const da = daMatch(name, catalog);
+    const explicitBasis =
+      opts.unitBasis === 'weight' ||
+      opts.unitBasis === 'pc' ||
+      opts.unitBasis === 'base'
+        ? opts.unitBasis
+        : null;
+    const contextBasis =
+      opts.unit != null || opts.priceUnit != null
+        ? unitBasisFor(opts.unit, opts.priceUnit)
+        : null;
+    const targetBasis =
+      explicitBasis ||
+      contextBasis ||
+      (opts.unit && !isWeightUnit(opts.unit) && !isPieceUnit(opts.unit)
+        ? 'base'
+        : null);
+
     const points = history
       .filter(function (p) {
-        return (p.key || keyOf(p.name)) === key && p.price != null;
+        return (
+          (p.key || keyOf(p.name)) === key &&
+          p.price != null &&
+          pointMatchesBasis(p, targetBasis, da)
+        );
       })
       .sort(function (a, b) {
         return b.at - a.at;
@@ -144,7 +335,12 @@
     if (atStore) {
       return {
         price: atStore.price,
-        source: { type: 'store', at: atStore.at, storeId: atStore.storeId },
+        source: {
+          type: 'store',
+          at: atStore.at,
+          storeId: atStore.storeId,
+          unitBasis: historyPointBasis(atStore, da),
+        },
       };
     }
 
@@ -161,23 +357,31 @@
           at: recent[0].at,
           count: recent.length,
           storeId: top.storeId,
+          unitBasis: historyPointBasis(top, da),
         },
       };
     }
 
-    const da = daMatch(name, catalog);
     if (da) {
-      const price = da.high != null ? da.high : da.price;
-      if (price != null) {
-        return {
-          price: price,
-          source: {
-            type: da.source || 'da',
-            at: null,
-            item: da.name,
-            unit: da.unit || '',
-          },
-        };
+      const daBasis = unitBasisFor(da.unit);
+      // Keep bases apart: weight/pc must not inherit a pack/can catalog price,
+      // base/pack must not inherit a piece/weight price, and vice versa.
+      const daMatches =
+        !targetBasis ||
+        (targetBasis === 'base' ? daBasis == null : daBasis === targetBasis);
+      if (daMatches) {
+        const price = da.high != null ? da.high : da.price;
+        if (price != null) {
+          return {
+            price: price,
+            source: {
+              type: da.source || 'da',
+              at: null,
+              item: da.name,
+              unit: da.unit || '',
+            },
+          };
+        }
       }
     }
 
@@ -297,14 +501,25 @@
     return byKey;
   }
 
-  function hydrateSuggestions(rows, storeId, history, catalog) {
+  function hydrateSuggestions(rows, storeId, history, catalog, unitBasis) {
     return rows.map(function (row) {
       const cand = row.cand;
+      // With no typed hint, preview the catalog item's natural basis so a
+      // per-piece history point does not masquerade as the pack/kg price.
+      const catalogItem = cand.da || daMatch(cand.name, catalog);
+      const catalogBasis =
+        catalogItem && catalogItem.unit
+          ? unitBasisFor(catalogItem.unit) ||
+            (!isWeightUnit(catalogItem.unit) && !isPieceUnit(catalogItem.unit)
+              ? 'base'
+              : null)
+          : null;
       const est = estimateFor({
         name: cand.name,
         storeId: storeId,
         history: history,
         catalogItems: catalog,
+        unitBasis: unitBasis || catalogBasis,
       });
       return {
         key: cand.key,
@@ -392,7 +607,13 @@
       return b.score - a.score || a.cand.name.localeCompare(b.cand.name);
     });
 
-    return hydrateSuggestions(scored.slice(0, limit), storeId, history, catalog);
+    return hydrateSuggestions(
+      scored.slice(0, limit),
+      storeId,
+      history,
+      catalog,
+      opts.unitBasis
+    );
   }
 
   /**
@@ -434,7 +655,13 @@
       );
     });
 
-    return hydrateSuggestions(scored.slice(0, limit), storeId, history, catalog);
+    return hydrateSuggestions(
+      scored.slice(0, limit),
+      storeId,
+      history,
+      catalog,
+      opts.unitBasis
+    );
   }
 
   /** Optional meal-cost math: pack price / (pieces per pack / pieces per meal). */
@@ -491,6 +718,34 @@
     };
   }
 
+  /**
+   * Convert a price between weight units, e.g. ₱110 per kg -> ₱0.11 per gram.
+   * Values round to 4 decimals so kg <-> g round-trips cleanly.
+   */
+  function convertPriceUnit(price, fromUnit, toUnit) {
+    if (price == null) return null;
+    const n = Number(price);
+    if (!isFinite(n)) return null;
+    const from = weightGramsPerUnit(fromUnit);
+    const to = weightGramsPerUnit(toUnit);
+    if (!from || !to || from === to) return n;
+    return Math.round((n * to) / from * 10000) / 10000;
+  }
+
+  /**
+   * Convert a quantity between weight units, e.g. 1 kg -> 1000 g.
+   * Values round to 3 decimals so fractional kilos stay readable.
+   */
+  function convertQtyUnit(qty, fromUnit, toUnit) {
+    if (qty == null) return null;
+    const n = Number(qty);
+    if (!isFinite(n)) return null;
+    const from = weightGramsPerUnit(fromUnit);
+    const to = weightGramsPerUnit(toUnit);
+    if (!from || !to || from === to) return n;
+    return Math.round((n * from) / to * 1000) / 1000;
+  }
+
   function round2(n) {
     return Math.round(Number(n) * 100) / 100;
   }
@@ -516,6 +771,13 @@
     frequentSuggestions: frequentSuggestions,
     costPerMeal: costPerMeal,
     mealCostForEntry: mealCostForEntry,
+    isPieceUnit: isPieceUnit,
+    weightGramsPerUnit: weightGramsPerUnit,
+    isWeightUnit: isWeightUnit,
+    unitBasisFor: unitBasisFor,
+    parseQuickAdd: parseQuickAdd,
+    convertPriceUnit: convertPriceUnit,
+    convertQtyUnit: convertQtyUnit,
     round2: round2,
   };
 });
