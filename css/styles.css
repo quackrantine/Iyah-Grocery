@@ -13,6 +13,12 @@
   --amber-soft: #fdf1d8;
   --red: #a52f2f;
   --red-soft: #f9e3e3;
+  --blue: #2c6a92;
+  --blue-soft: #e2eff7;
+  --purple: #70508c;
+  --purple-soft: #eee5f6;
+  --brown: #83552e;
+  --brown-soft: #f3e7da;
   --toast-bg: #1d241d;
   --toast-ink: #f7f8f2;
   --shadow: 0 10px 30px rgba(40, 40, 30, 0.09);
@@ -34,6 +40,12 @@
   --amber-soft: #352b16;
   --red: #e07a7a;
   --red-soft: #3a2020;
+  --blue: #7db7dd;
+  --blue-soft: #1c2f3d;
+  --purple: #c2a0dd;
+  --purple-soft: #2d2338;
+  --brown: #d0a376;
+  --brown-soft: #35281c;
   --toast-bg: #f1f3ec;
   --toast-ink: #121511;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -367,7 +379,96 @@ summary:focus-visible {
   animation: flash 0.9s ease;
 }
 
+/* Inline category SVG or colored letter-circle fallback (no images/network). */
+.item-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.item-icon .icon svg,
+.item-icon svg {
+  width: 19px;
+  height: 19px;
+}
+
+.item-icon.cat-household {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.item-icon.cat-canned,
+.item-icon.cat-fish,
+.item-icon.cat-drinks,
+.item-icon.cat-dairy {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.item-icon.cat-condiments,
+.item-icon.cat-bread {
+  background: var(--brown-soft);
+  color: var(--brown);
+}
+
+.item-icon.cat-hotdog,
+.item-icon.cat-meat,
+.item-icon.cat-fruit {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.item-icon.cat-noodles,
+.item-icon.cat-snacks,
+.item-icon.cat-rice,
+.item-icon.cat-eggs {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.item-icon.cat-vegetables {
+  background: var(--green-soft);
+  color: var(--green-ink);
+}
+
+.item-icon.fallback {
+  color: #fff;
+}
+
+.item-icon.fallback.c0 {
+  background: #3b7454;
+}
+
+.item-icon.fallback.c1 {
+  background: #33688f;
+}
+
+.item-icon.fallback.c2 {
+  background: #8f5238;
+}
+
+.item-icon.fallback.c3 {
+  background: #70508c;
+}
+
+.item-icon.fallback.c4 {
+  background: #7d611f;
+}
+
+.item-icon.fallback.c5 {
+  background: #804961;
+}
+
 .check {
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
@@ -384,6 +485,33 @@ summary:focus-visible {
 .check svg {
   width: 22px;
   height: 22px;
+}
+
+/* Small visible checkbox badge so the category icon reads as tappable. */
+.check-badge {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid var(--green);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--green);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+.check-badge svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.6;
+}
+
+.row.checked .check-badge {
+  display: none;
 }
 
 .row.checked .check {
@@ -526,6 +654,116 @@ summary:focus-visible {
 .done-btn svg {
   width: 20px;
   height: 20px;
+}
+
+.buy-again-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 46px;
+  margin: 0 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--green-ink);
+}
+
+.buy-again-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+.buy-again-btn:active {
+  background: var(--green-soft);
+}
+
+/* Inline row price editing */
+.row.has-edit {
+  flex-wrap: wrap;
+  padding-bottom: 9px;
+}
+
+.row-price-edit {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.row-step {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface-2);
+  font-weight: 700;
+}
+
+.row-step svg {
+  width: 18px;
+  height: 18px;
+}
+
+.row-step:active {
+  background: var(--green-soft);
+}
+
+.row-price-input {
+  flex: 1 1 72px;
+  min-width: 72px;
+  max-width: 130px;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.row-price-input.invalid {
+  border-color: var(--red);
+  animation: shake 0.2s ease;
+}
+
+.row-price-mode {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface-2);
+}
+
+.row-mode-btn {
+  min-height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.row-mode-btn.on {
+  background: var(--green-soft);
+  color: var(--green-ink);
 }
 
 /* ---------- Quick add ---------- */
@@ -1427,6 +1665,16 @@ summary:focus-visible {
 
 .preset:active {
   background: var(--green-soft);
+}
+
+.snack-total {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 /* Help */

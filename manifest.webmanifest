@@ -1,11 +1,15 @@
 {
+  "id": "./",
   "name": "Grocery List",
   "short_name": "Grocery",
   "description": "A fast, offline grocery list with a running total.",
+  "lang": "en-PH",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
+  "categories": ["shopping", "food"],
   "background_color": "#f4f2ec",
   "theme_color": "#f4f2ec",
   "icons": [

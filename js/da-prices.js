@@ -2,15 +2,15 @@
  * Bundled DA (Department of Agriculture) Bantay Presyo sample data.
  *
  * This is NOT live data and NOT an official feed. It is a hand-maintained bundle of
- * typical NCR retail ranges for raw goods, used only to prefill a safe (high) estimate.
- * The app labels every one of these as "DA estimate · NCR".
+ * rough NCR retail ranges for raw goods, used only to prefill a safe (high) estimate.
+ * The app labels every one of these as "Rough estimate".
  *
  * To update: edit the values below by hand from the latest DA Bantay Presyo bulletin,
  * then bump CACHE_VERSION in sw.js so installed phones pick up the new file.
  * DA covers NCR raw goods only: no brands, no packaged goods.
  */
 window.DA_PRICES = {
-  label: 'DA Bantay Presyo · NCR',
+  label: 'Rough estimate',
   note: 'Bundled sample ranges, not live data. Verify against the latest DA Bantay Presyo.',
   updated: null,
   items: [

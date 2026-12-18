@@ -6,8 +6,8 @@
   'use strict';
 
   const core = window.GroceryCore;
-  const DA = window.DA_PRICES || { items: [], note: '', label: 'DA estimate · NCR' };
-  const COMMON = window.COMMON_ITEMS || { items: [], note: '', label: 'Typical NCR supermarket price' };
+  const DA = window.DA_PRICES || { items: [], note: '', label: 'Rough estimate' };
+  const COMMON = window.COMMON_ITEMS || { items: [], note: '', label: 'Rough estimate' };
   const DB_KEY = 'grocery.v1';
   const MAX_HISTORY = 600;
   const MAX_TRIPS = 52;
@@ -47,6 +47,7 @@
     'list',
     'empty',
     'doneBtn',
+    'buyAgainBtn',
     'suggestions',
     'addForm',
     'nameInput',
@@ -85,6 +86,8 @@
     historyLastFocus: null,
     flashId: null,
     hasModalState: false,
+    editingPriceId: null,
+    rowEditMode: 'today',
   };
 
   function uid(prefix) {
@@ -121,6 +124,7 @@
       trips: [],
       packs: {},
       units: {},
+      migrations: { nameMerge: true },
       list: newList(store.id),
     };
   }
@@ -166,7 +170,7 @@
                   ? core.round2(price * qty)
                   : null;
             return {
-              name: String(item.name).trim(),
+              name: core.plainName(String(item.name).trim()),
               price: price,
               qty: isWeightMode ? Math.round(qty * 1000) / 1000 : Math.round(qty),
               lineTotal: lineTotal,
@@ -218,7 +222,7 @@
   }
 
   function normalizeEntry(raw) {
-    const name = String(raw && raw.name != null ? raw.name : '').trim();
+    const name = core.plainName(String(raw && raw.name != null ? raw.name : '').trim());
     const unit = raw && raw.unit ? String(raw.unit) : unitForName(name);
     const priceUnit = normalizePriceUnit(raw && raw.priceUnit);
     const isWeightMode =
@@ -311,10 +315,11 @@
               return p && p.name && core.keyOf(p.name) && numOrNull(p.price) != null;
             })
             .map(function (p) {
+              const name = core.plainName(String(p.name).trim());
               return {
                 id: p.id || uid('h'),
-                name: String(p.name),
-                key: core.keyOf(p.name),
+                name: name,
+                key: core.keyOf(name),
                 storeId: p.storeId || null,
                 price: Number(p.price),
                 unitBasis:
@@ -355,6 +360,21 @@
     } else {
       out.list = newList(settings.storeId);
     }
+
+    const alreadyMigrated = !!(saved.migrations && saved.migrations.nameMerge);
+    if (!alreadyMigrated) {
+      const migrated = core.migrateItemData({
+        history: out.history,
+        entries: out.list.entries,
+        packs: out.packs,
+        units: out.units,
+      });
+      out.history = migrated.history;
+      out.list.entries = migrated.entries;
+      out.packs = migrated.packs;
+      out.units = migrated.units;
+    }
+    out.migrations = Object.assign({}, saved.migrations || {}, { nameMerge: true });
 
     return out;
   }
@@ -463,32 +483,48 @@
     });
   }
 
+  const CATEGORY_ICON = {
+    eggs: 'egg',
+    meat: 'meat',
+    hotdog: 'hotdog',
+    fish: 'fish',
+    rice: 'rice',
+    noodles: 'noodles',
+    canned: 'can',
+    vegetables: 'leaf',
+    fruit: 'fruit',
+    dairy: 'dairy',
+    bread: 'bread',
+    snacks: 'snack',
+    drinks: 'drinks',
+    condiments: 'condiments',
+    household: 'household',
+  };
+
   function categoryFor(name) {
-    const k = core.keyOf(name);
-    if (!k) return 'tag';
-    if (/(sardine|tuna|corned|canned|can )/.test(k)) return 'can';
-    if (/(hotdog|sausage|longganisa|tocino|ham|bacon|nugget|siomai|pork|beef|chicken|kasim|liempo|meat)/.test(k)) {
-      return 'meat';
+    return core.itemCategory(name);
+  }
+
+  function itemIcon(name) {
+    const category = categoryFor(name);
+    if (category) {
+      return h(
+        'span',
+        {
+          class: 'item-icon cat cat-' + category,
+          'aria-hidden': 'true',
+        },
+        icon(CATEGORY_ICON[category] || 'tag')
+      );
     }
-    if (/(fish|tilapia|bangus|galunggong|tamban|squid|pusit|shrimp|hipon)/.test(k)) return 'fish';
-    if (/(^| )eggs?( |$)|itlog/.test(k)) return 'egg';
-    if (/(milk|cheese|butter|margarine|yogurt)/.test(k)) return 'cup';
-    if (/(noodle|canton|pancit|mami|pasta|spaghetti)/.test(k)) return 'noodles';
-    if (/(bread|pandesal|loaf)/.test(k)) return 'bread';
-    if (/(coffee|juice|soda|water|tea|chocolate drink|milo|drink)/.test(k)) return 'cup';
-    if (/(chips|snack|candy|cookie|biscuit|cracker|peanut|nuts|ice cream|cereal)/.test(k)) {
-      return 'snack';
-    }
-    if (/(soap|shampoo|tooth|detergent|conditioner|dishwash|tissue|alcohol|sanitizer|deodorant|lotion|pad|diaper|bleach|sponge|garbage)/.test(k)) {
-      return 'household';
-    }
-    if (/(rice|oil|sugar|salt|sauce|vinegar|flour|munggo|monggo|seasoning|pepper|mayo|ketchup|spread)/.test(k)) {
-      return 'pantry';
-    }
-    if (/(tomato|potato|carrot|cabbage|pechay|kangkong|eggplant|squash|beans|calamansi|banana|apple|mango|fruit|vegetable|sibuyas|bawang|luya|talong|kalabasa|sitaw|onion|garlic|ginger)/.test(k)) {
-      return 'leaf';
-    }
-    return 'tag';
+    return h(
+      'span',
+      {
+        class: 'item-icon fallback c' + core.fallbackColorIndex(name, 6),
+        'aria-hidden': 'true',
+      },
+      core.fallbackLetter(name)
+    );
   }
 
   function unitForName(name) {
@@ -564,7 +600,7 @@
   }
 
   function catalogSourceLabel(type) {
-    return type === 'common' ? 'Typical price · NCR' : 'DA estimate · NCR';
+    return core.catalogSourceLabel(type);
   }
 
   function formatMeals(n) {
@@ -673,10 +709,16 @@
       el.tripMore.classList.remove('warn');
     }
 
+    const weekStart = core.startOfWeek(Date.now(), 1);
+    const snackTotal = core.snackWeekTotal({
+      trips: state.trips,
+      entries: state.list.entries,
+      weekStart: weekStart,
+    });
     const week = core.weekTotals({
       trips: state.trips,
       entries: state.list.entries,
-      weekStart: core.startOfWeek(Date.now(), 1),
+      weekStart: weekStart,
       budget: budget,
     });
 
@@ -739,17 +781,29 @@
     el.empty.hidden = entries.length > 0;
     el.doneBtn.hidden = entries.length === 0;
 
+    const lastTrip = core.latestTrip(state.trips);
+    const canBuyAgain = !!(
+      lastTrip &&
+      Array.isArray(lastTrip.items) &&
+      lastTrip.items.length
+    );
+    el.buyAgainBtn.hidden = !canBuyAgain;
+
     el.listCount.textContent =
       entries.length === 1 ? '1 item' : entries.length + ' items';
 
     el.listHint.textContent = '';
     const hints = [];
-    if (totals.unpriced > 0) {
-      hints.push(totals.unpriced + ' unpriced');
+    if (entries.length > 0 && totals.checkedCount === 0) {
+      hints.push('tap icon to mark bought');
     } else {
-      hints.push('price is optional');
+      if (totals.unpriced > 0) {
+        hints.push(totals.unpriced + ' unpriced');
+      } else {
+        hints.push('price is optional');
+      }
+      if (totals.checkedCount > 0) hints.push(totals.checkedCount + ' bought');
     }
-    if (totals.checkedCount > 0) hints.push(totals.checkedCount + ' bought');
     el.listHint.appendChild(document.createTextNode(hints.join(' · ')));
 
     if (totals.checkedCount > 0 && totals.checkedCount < entries.length) {
@@ -771,16 +825,40 @@
     }
   }
 
+  function priceDisplayFor(entry) {
+    const priceUnit = normalizePriceUnit(entry.priceUnit);
+    const weightDisplay = core.isWeightUnit(priceUnit)
+      ? priceUnit
+      : !priceUnit && core.isWeightUnit(entry.unit)
+        ? entry.unit
+        : null;
+    const weightBase = weightDisplay ? canonicalWeightUnit(entry.unit) : null;
+    const unitPrice = core.entryPrice(entry);
+    const shownUnitPrice =
+      weightDisplay && unitPrice != null
+        ? core.convertPriceUnit(unitPrice, weightBase, weightDisplay)
+        : unitPrice;
+    return {
+      priceUnit: priceUnit,
+      weightDisplay: weightDisplay,
+      weightBase: weightBase,
+      unitPrice: unitPrice,
+      shownUnitPrice: shownUnitPrice,
+    };
+  }
+
   function rowFor(entry) {
     const line = core.entryLinePrice(entry);
     const stale = isEntryStale(entry);
     const flash = ui.flashId === entry.id;
+    const editing = ui.editingPriceId === entry.id;
     const row = h('li', {
       class:
         'row' +
         (entry.checked ? ' checked' : '') +
         (stale ? ' stale' : '') +
-        (flash ? ' flash' : ''),
+        (flash ? ' flash' : '') +
+        (editing ? ' has-edit' : ''),
       'data-id': entry.id,
     });
     row.appendChild(
@@ -793,7 +871,16 @@
             (entry.checked ? 'Mark not bought: ' : 'Mark bought: ') + entry.name,
           'aria-pressed': entry.checked ? 'true' : 'false',
         },
-        icon(entry.checked ? 'check' : categoryFor(entry.name))
+        entry.checked
+          ? icon('check')
+          : [
+              itemIcon(entry.name),
+              h(
+                'span',
+                { class: 'check-badge', 'aria-hidden': 'true' },
+                icon('check')
+              ),
+            ]
       )
     );
     row.appendChild(
@@ -810,7 +897,9 @@
         {
           class: 'price' + (line == null ? ' unpriced' : '') + (stale ? ' stale' : ''),
           type: 'button',
-          'aria-label': 'Edit price and quantity for ' + entry.name,
+          'aria-label':
+            (editing ? 'Finish price for ' : 'Edit price for ') + entry.name,
+          'aria-expanded': editing ? 'true' : 'false',
         },
         line == null ? 'Set price' : core.formatPeso(line)
       )
@@ -826,7 +915,251 @@
         icon('menu')
       )
     );
+    if (editing) {
+      const editor = rowPriceEditor(entry);
+      row.appendChild(editor.wrap);
+      row._commitRowPrice = editor.commit;
+    }
     return row;
+  }
+
+  /*
+   * Inline row price editor. Tapping ± or pressing Enter / leaving the field
+   * commits once, defaulting to "Just today" so the saved normal price is not
+   * overwritten by accident. "New normal" is an explicit opt-in.
+   */
+  function rowPriceEditor(entry) {
+    const info = priceDisplayFor(entry);
+    const decimals = priceDecimalsFor(
+      info.weightDisplay || info.priceUnit || entry.unit
+    );
+    const input = h('input', {
+      class: 'row-price-input',
+      type: 'text',
+      inputmode: 'decimal',
+      value: info.shownUnitPrice == null ? '' : String(info.shownUnitPrice),
+      'aria-label': priceFieldLabel(entry.checked) + ' for ' + entry.name,
+      autocomplete: 'off',
+    });
+    const minusBtn = h(
+      'button',
+      {
+        class: 'row-step',
+        type: 'button',
+        'aria-label': 'Decrease price for ' + entry.name,
+      },
+      icon('minus')
+    );
+    const plusBtn = h(
+      'button',
+      {
+        class: 'row-step',
+        type: 'button',
+        'aria-label': 'Increase price for ' + entry.name,
+      },
+      icon('plus')
+    );
+
+    let mode = ui.rowEditMode === 'normal' ? 'normal' : 'today';
+    let done = false;
+
+    const todayBtn = h(
+      'button',
+      {
+        class: 'row-mode-btn' + (mode === 'today' ? ' on' : ''),
+        type: 'button',
+        'aria-pressed': mode === 'today' ? 'true' : 'false',
+      },
+      'Just today'
+    );
+    const normalBtn = h(
+      'button',
+      {
+        class: 'row-mode-btn' + (mode === 'normal' ? ' on' : ''),
+        type: 'button',
+        'aria-pressed': mode === 'normal' ? 'true' : 'false',
+      },
+      'Save as new normal'
+    );
+    function paintMode() {
+      todayBtn.classList.toggle('on', mode === 'today');
+      normalBtn.classList.toggle('on', mode === 'normal');
+      todayBtn.setAttribute('aria-pressed', mode === 'today' ? 'true' : 'false');
+      normalBtn.setAttribute('aria-pressed', mode === 'normal' ? 'true' : 'false');
+    }
+    todayBtn.addEventListener('click', function () {
+      mode = 'today';
+      ui.rowEditMode = 'today';
+      paintMode();
+    });
+    normalBtn.addEventListener('click', function () {
+      mode = 'normal';
+      ui.rowEditMode = 'normal';
+      paintMode();
+    });
+
+    function canonicalPrice(displayed) {
+      if (displayed == null) return null;
+      return core.round2(
+        info.weightDisplay
+          ? core.convertPriceUnit(displayed, info.weightDisplay, info.weightBase)
+          : displayed
+      );
+    }
+
+    function commit(keepEditing) {
+      if (done) return;
+      const raw = String(input.value || '').trim();
+      const displayed = raw === '' ? null : core.parsePrice(raw, decimals);
+      if (raw !== '' && displayed == null) {
+        input.classList.add('invalid');
+        input.focus();
+        return;
+      }
+      done = true;
+      const price = canonicalPrice(displayed);
+      const result = core.rowPriceEdit(entry, price, {
+        mode: mode,
+        storeId: currentStoreId(),
+      });
+      Object.assign(entry, result.entry);
+      if (result.historyPoint) {
+        state.history = core.addHistory(
+          state.history,
+          Object.assign({ id: uid('h') }, result.historyPoint),
+          MAX_HISTORY
+        );
+      }
+      if (price != null) {
+        rememberUnitToken(entry.key, currentStoreId(), entry.priceUnit, entry.unit);
+      }
+      ui.editingPriceId = keepEditing ? entry.id : null;
+      ui.rowEditMode = keepEditing ? mode : 'today';
+      save();
+      render();
+    }
+
+    function nudge(delta) {
+      const current = core.parsePrice(input.value, decimals);
+      const next = core.stepPrice(current == null ? 0 : current, delta, decimals);
+      input.value = String(next);
+      input.classList.remove('invalid');
+      commit(true);
+    }
+
+    minusBtn.addEventListener('click', function () { nudge(-1); });
+    plusBtn.addEventListener('click', function () { nudge(1); });
+    [minusBtn, plusBtn, todayBtn, normalBtn].forEach(function (button) {
+      // Keep focus in the input so tapping controls does not commit first.
+      button.addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+    });
+
+    input.addEventListener('input', function () {
+      input.classList.remove('invalid');
+    });
+    input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commit(false);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        done = true;
+        ui.editingPriceId = null;
+        ui.rowEditMode = 'today';
+        render();
+      }
+    });
+    input.addEventListener('blur', function (ev) {
+      if (ev.relatedTarget && wrap.contains(ev.relatedTarget)) return;
+      commit(false);
+    });
+
+    const wrap = h(
+      'div',
+      {
+        class: 'row-price-edit',
+        role: 'group',
+        'aria-label': 'Quick price for ' + entry.name,
+      },
+      minusBtn,
+      input,
+      plusBtn,
+      entry.checked
+        ? null
+        : h('div', { class: 'row-price-mode' }, todayBtn, normalBtn)
+    );
+
+    return { wrap: wrap, commit: commit, input: input };
+  }
+
+  function startRowPriceEdit(id) {
+    ui.editingPriceId = id;
+    ui.rowEditMode = 'today';
+    render();
+    requestAnimationFrame(function () {
+      const row = el.list.querySelector('[data-id="' + id + '"]');
+      const input = row && row.querySelector('.row-price-input');
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+    });
+  }
+
+  function buyAgain() {
+    const plan = core.buyAgainPlan({
+      trips: state.trips,
+      entries: state.list.entries,
+    });
+    if (!plan.trip) {
+      toast('No finished trips yet');
+      return;
+    }
+    if (!plan.items.length) {
+      toast('Items from your last trip are already on your list');
+      return;
+    }
+    const tripStore = plan.trip.storeId || currentStoreId();
+    const now = Date.now();
+    plan.items.forEach(function (item) {
+      const unit = item.unit || unitForName(item.name);
+      const priceUnit = normalizePriceUnit(item.priceUnit);
+      const isWeightMode =
+        core.isWeightUnit(priceUnit) || (!priceUnit && core.isWeightUnit(unit));
+      const qty = isWeightMode
+        ? Math.min(maxQtyFor(unit, priceUnit), item.qty)
+        : Math.min(999, Math.max(1, Math.round(item.qty)));
+      const price = item.price == null ? null : Number(item.price);
+      const rememberedPack =
+        state.packs && state.packs[item.key] ? normalizePack(state.packs[item.key]) : null;
+      state.list.entries.push({
+        id: uid('e'),
+        name: item.name,
+        key: item.key,
+        qty: qty,
+        unit: unit,
+        priceUnit: priceUnit,
+        est: price,
+        estSource:
+          price != null
+            ? { type: 'store', at: plan.trip.endedAt || now, storeId: tripStore }
+            : null,
+        actual: null,
+        checked: false,
+        pack: rememberedPack,
+      });
+      rememberUnitToken(item.key, currentStoreId(), priceUnit, unit);
+    });
+    save();
+    render();
+    toast(
+      'Added ' +
+        plan.items.length +
+        ' item' +
+        (plan.items.length === 1 ? '' : 's') +
+        ' from your last trip'
+    );
   }
 
   function metaFor(entry) {
@@ -914,24 +1247,12 @@
 
   function suggestionMeta(item) {
     const source = item.source;
-    if (!source) return 'no price yet';
-    if (source.type === 'store') {
-      return (
-        'your price · ' +
-        storeShort(source.storeId) +
-        (source.at ? ' · ' + core.relativeAge(source.at) : '')
-      );
-    }
-    if (source.type === 'high') {
-      return (
-        (source.count === 1 ? 'your last price' : 'your high of ' + (source.count || 3)) +
-        (source.at ? ' · ' + core.relativeAge(source.at) : '')
-      );
-    }
-    if (source.type === 'da' || source.type === 'common') {
-      return catalogSourceLabel(source.type);
-    }
-    return 'price set';
+    if (!source) return core.suggestionMetaText({ packSize: item.packSize });
+    return core.suggestionMetaText({
+      source: source,
+      packSize: item.packSize,
+      now: item.now,
+    });
   }
 
   function suggestionEffectiveUnit(parsed, item) {
@@ -946,7 +1267,10 @@
     ) {
       return 'pc';
     }
-    const remembered = rememberedUnitToken(item.key, currentStoreId());
+    const remembered = rememberedUnitToken(
+      item.matchKey || core.keyOf(item.key || item.name),
+      currentStoreId()
+    );
     if (!remembered) return null;
     const unit = priceUnitForToken(remembered, itemUnit);
     return unit == null ? 'pack' : unit;
@@ -1032,7 +1356,7 @@
       const stale = isSourceStale(source);
       const unitTag = suggestionUnitTag(effectiveUnit, item);
       const suggestion = {
-        key: item.key,
+        key: core.keyOf(item.name),
         name: item.name,
         canonicalPrice: canonicalPrice,
         displayPrice: displayPrice,
@@ -1041,6 +1365,7 @@
       const button = h(
         'button',
         { class: 'suggestion', type: 'button' },
+        itemIcon(item.name),
         h(
           'span',
           { class: 'sugg-main' },
@@ -1048,7 +1373,10 @@
           h(
             'span',
             { class: 'sugg-meta' + (stale ? ' stale' : '') },
-            suggestionMeta({ source: source }) +
+            suggestionMeta({
+              source: source,
+              packSize: item.packSize,
+            }) +
               (unitTag ? ' · ' + unitTag : '') +
               (stale ? ' · old' : '')
           )
@@ -1114,7 +1442,7 @@
 
   function addFromInputs() {
     const parsed = core.parseQuickAdd(el.nameInput.value);
-    const name = parsed.name;
+    const name = core.plainName(parsed.name);
     if (!name) {
       el.nameInput.focus();
       return;
@@ -1479,9 +1807,8 @@
         staleNote
       );
     }
-    if (source.type === 'da') return 'DA estimate (NCR), top of the range. Bundled sample, not live.';
-    if (source.type === 'common') {
-      return 'Typical NCR supermarket price. Bundled starter estimate, not live or store-specific.';
+    if (source.type === 'da' || source.type === 'common') {
+      return 'Rough estimate from bundled sample prices, not live.';
     }
     if (source.type === 'typed') return 'You set this price.' + staleNote;
     if (source.type === 'today') return 'You adjusted this earlier.' + staleNote;
@@ -2123,7 +2450,7 @@
 
     const recentPoints = state.history
       .filter(function (p) {
-        return (p.key || core.keyOf(p.name)) === entry.key;
+        return core.keyOf(p.name || p.key) === core.keyOf(entry.name);
       })
       .slice(0, 3);
 
@@ -2187,7 +2514,7 @@
 
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      const name = nameInput.value.trim().replace(/\s+/g, ' ');
+      const name = core.plainName(nameInput.value);
       if (!name) {
         nameInput.classList.add('invalid');
         nameInput.focus();
@@ -2508,11 +2835,23 @@
       return button;
     });
 
+    const weekStart = core.startOfWeek(Date.now(), 1);
+    const snackTotal = core.snackWeekTotal({
+      trips: state.trips,
+      entries: state.list.entries,
+      weekStart: weekStart,
+    });
+
     const form = h(
       'form',
       {},
       field('Weekly budget', input),
       h('div', { class: 'presets' }, presets),
+      h(
+        'p',
+        { class: 'snack-total' },
+        'Snacks this week: ' + core.formatPeso(snackTotal)
+      ),
       h(
         'div',
         { class: 'sheet-actions' },
@@ -2586,7 +2925,10 @@
       return sum + (Number(e.qty) > 0 ? Number(e.qty) : 1);
     }, 0);
 
-    const keepInput = h('input', { type: 'checkbox', checked: left > 0 });
+    // Carry-over is opt-in when no items are marked bought, so “Start a new
+    // list” really starts fresh. When a trip is saved, keeping unbought items
+    // for the next list stays the default.
+    const keepInput = h('input', { type: 'checkbox', checked: bought > 0 && left > 0 });
     const keepRow = h(
       'label',
       { class: 'keep-row' },
@@ -3062,7 +3404,7 @@
     const groups = new Map();
     const basesByKey = new Map();
     state.history.forEach(function (point) {
-      const key = point.key || core.keyOf(point.name);
+      const key = core.keyOf(point.name || point.key);
       if (!key) return;
       const defaultUnit = unitForName(point.name);
       const basis =
@@ -3078,7 +3420,7 @@
     });
 
     state.history.forEach(function (point) {
-      const key = point.key || core.keyOf(point.name);
+      const key = core.keyOf(point.name || point.key);
       if (!key) return;
       const defaultUnit = unitForName(point.name);
       const basis =
@@ -3210,7 +3552,7 @@
           h(
             'summary',
             {},
-            h('span', { class: 'check' }, icon(categoryFor(item.name))),
+            h('span', { class: 'check' }, itemIcon(item.name)),
             h(
               'span',
               { class: 'price-main' },
@@ -3245,12 +3587,7 @@
    * ------------------------------------------------------------------ */
 
   async function exportBackup() {
-    const payload = {
-      app: 'grocery-list',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      data: state,
-    };
+    const payload = core.buildBackup(state);
     const json = JSON.stringify(payload, null, 2);
     const now = new Date();
     const pad = function (n) { return String(n).padStart(2, '0'); };
@@ -3305,16 +3642,8 @@
       file
         .text()
         .then(function (text) {
-          const parsed = JSON.parse(text);
-          const data = parsed && parsed.data ? parsed.data : parsed;
-          if (
-            !data ||
-            typeof data !== 'object' ||
-            (!data.list && !data.history && !data.trips && !data.stores)
-          ) {
-            throw new Error('Not a grocery backup');
-          }
-          const preview = sanitize(data);
+          const backup = core.parseBackup(text);
+          const preview = sanitize(backup.data);
           confirmSheet({
             title: 'Replace with this backup?',
             message:
@@ -3503,14 +3832,13 @@
         {},
         h('li', {}, 'Your own price for that item at this store (freshest).'),
         h('li', {}, 'The highest of your last 3 prices for that item.'),
-        h('li', {}, 'The top of the DA NCR range for raw goods.'),
-        h('li', {}, 'A typical NCR supermarket price for packaged staples.'),
+        h('li', {}, 'A rough bundled estimate for raw goods or packaged staples.'),
         h('li', {}, 'Blank, with “unpriced” shown in the total.')
       ),
       h(
         'p',
         {},
-        'Every price shows its source and age. Old prices look old. DA and “Typical price” entries are bundled samples, not live store prices.'
+        'Every price shows its source and age. Old prices look old. Bundled entries are rough samples, not live store prices.'
       ),
       h('h3', {}, 'Quantity, units and per piece'),
       h(
@@ -3635,6 +3963,7 @@
   el.budgetChip.addEventListener('click', openBudgetSheet);
   el.menuBtn.addEventListener('click', openMenu);
   el.doneBtn.addEventListener('click', openFinishSheet);
+  el.buyAgainBtn.addEventListener('click', buyAgain);
   el.scrim.addEventListener('click', closeSheet);
 
   el.addForm.addEventListener('submit', function (ev) {
@@ -3730,7 +4059,18 @@
     if (!row) return;
     const id = row.dataset.id;
     if (ev.target.closest('.check')) toggleChecked(id);
-    else if (ev.target.closest('.price') || ev.target.closest('.row-main')) openEditor(id);
+    else if (ev.target.closest('.price')) {
+      if (ui.editingPriceId === id) {
+        if (typeof row._commitRowPrice === 'function') row._commitRowPrice(false);
+        else {
+          ui.editingPriceId = null;
+          ui.rowEditMode = 'today';
+          render();
+        }
+      } else {
+        startRowPriceEdit(id);
+      }
+    } else if (ev.target.closest('.row-main')) openEditor(id);
     else if (ev.target.closest('.more-btn')) openRowMenu(id);
   });
 

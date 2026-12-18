@@ -13,6 +13,38 @@
   const DAY = 86400000;
   const STALE_DAYS = 30;
 
+  const KEEP_SINGULAR = new Set([
+    'bigas',
+    'gatas',
+    'sibuyas',
+    'lanzones',
+    'mais',
+    'patis',
+  ]);
+  const IRREGULAR_PLURALS = {
+    cookies: 'cookie',
+    brownies: 'brownie',
+    smoothies: 'smoothie',
+    veggies: 'veggie',
+    pies: 'pie',
+  };
+
+  /** Strip common English simple plurals so "Hotdogs"/"hotdog" match. */
+  function singularWord(word) {
+    if (!word || word.length <= 3) return word;
+    if (IRREGULAR_PLURALS[word]) return IRREGULAR_PLURALS[word];
+    if (KEEP_SINGULAR.has(word)) return word;
+    if (/[^aeiou]ies$/.test(word)) return word.slice(0, -3) + 'y';
+    if (/(?:ches|shes|sses|xes|zes)$/.test(word)) return word.slice(0, -2);
+    if (/oes$/.test(word)) {
+      if (word === 'shoes' || word === 'toes') return word.slice(0, -1);
+      return word.slice(0, -2);
+    }
+    if (/ss$/.test(word) || /us$/.test(word) || /is$/.test(word)) return word;
+    if (/s$/.test(word)) return word.slice(0, -1);
+    return word;
+  }
+
   /** Lowercase, strip accents/punctuation so "Pork  Kasim" === "pork kasim". */
   function norm(value) {
     return String(value == null ? '' : value)
@@ -23,8 +55,167 @@
       .trim();
   }
 
+  /**
+   * Matching key: ignores case, accents, punctuation, extra spaces and simple
+   * plurals. "Hotdog", "hotdogs" and "HOTDOG " all resolve to "hotdog".
+   */
   function keyOf(name) {
-    return norm(name);
+    const base = norm(name);
+    if (!base) return '';
+    return base
+      .split(' ')
+      .filter(Boolean)
+      .map(singularWord)
+      .join(' ');
+  }
+
+  const UNIT_SUFFIX =
+    /\(\s*(?:per\s+)?(?:pc|pcs|pieces?|each|packs?|kg|kilos?|kilograms?|g|grams?|100\s*g|ml|l|liters?|litres?|cans?|bottles?|jars?|loaf|loaves|boxes?|bars?|rolls?|tubs?|sachets?|bundles?|trays?|dozen)\s*\)\s*$/i;
+
+  /**
+   * Plain display name: trim/collapse spaces and remove unit suffixes such as
+   * "(per pack)" or "(kg)". Descriptive parentheses like "(lakatan)" stay.
+   */
+  function plainName(raw) {
+    let s = String(raw == null ? '' : raw).trim().replace(/\s+/g, ' ');
+    let prev;
+    do {
+      prev = s;
+      s = s.replace(UNIT_SUFFIX, '').trim();
+    } while (s !== prev);
+    return s;
+  }
+
+  function catalogSourceLabel() {
+    return 'Rough estimate';
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    return new Date(ts).toLocaleDateString('en-PH', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  }
+
+  function suggestionMetaText(item, now) {
+    const source = item && item.source;
+    let text;
+    if (!source) text = 'no price yet';
+    else if (source.type === 'store') {
+      text = 'Last paid' + (source.at ? ' · ' + formatDate(source.at) : '');
+    } else if (source.type === 'high') {
+      text =
+        (source.count === 1 ? 'your last price' : 'your high of ' + (source.count || 3)) +
+        (source.at ? ' · ' + relativeAge(source.at, now) : '');
+    } else if (source.type === 'da' || source.type === 'common') {
+      text = catalogSourceLabel(source.type);
+    } else {
+      text = 'price set';
+    }
+    if (item && item.packSize) text += ' · ' + item.packSize;
+    return text;
+  }
+
+  /*
+   * Item categories are keyword-based so icons work offline with no per-item
+   * data. Order matters: more specific categories (canned goods, noodles, fish
+   * sauce, peanut butter) must be checked before broader ones (fish, dairy,
+   * vegetables, snacks).
+   */
+  const ITEM_CATEGORY_RULES = [
+    [
+      'household',
+      /(^| )(soap|shampoo|conditioner|toothpaste|tooth paste|toothbrush|tooth brush|detergent|dishwash|dish wash|dishwashing|tissue|toilet paper|alcohol|sanitizer|deodorant|lotion|sanitary pad|pads|diaper|bleach|sponge|garbage|trash bag|laundry|fabric conditioner)( |$)/,
+    ],
+    [
+      'canned',
+      /(^| )(can|canned|sardine|sardines|tin|tinned|corned|corned beef|spam|maling|luncheon meat)( |$)/,
+    ],
+    [
+      'condiments',
+      /(^| )(sauce|sauces|ketchup|mayo|mayonnaise|vinegar|soy|soy sauce|oyster sauce|fish sauce|patis|toyo|suka|seasoning|salt|sugar|oil|cooking oil|peanut butter|sandwich spread|spread|jam|jelly|flour|cornstarch|breading mix|bread crumb|bread crumbs|black pepper|peppercorn|magic sarap|bouillon|broth cube)( |$)/,
+    ],
+    [
+      'hotdog',
+      /(^| )(hot ?dog|hotdogs|sausage|sausages|longganisa|longanisa|tocino|ham|bacon|nugget|nuggets|siomai|meatball|meatballs|deli|processed meat)( |$)/,
+    ],
+    [
+      'fish',
+      /(^| )(fish|tilapia|bangus|milkfish|galunggong|tamban|squid|pusit|shrimp|hipon|crab|alimango|mussel|tahong|clam|halaan|dilis|tuyo|salmon|mackerel|tuna|tanigue|lapu lapu)( |$)/,
+    ],
+    [
+      'meat',
+      /(^| )(pork|beef|chicken|meat|kasim|liempo|brisket|ribs|rib|steak|liver|atay|baboy|baka|manok|ground pork|ground beef|drumstick|thigh|wing|wings|breast)( |$)/,
+    ],
+    [
+      'noodles',
+      /(^| )(noodle|noodles|pancit|canton|mami|pasta|spaghetti|macaroni|bihon|misua|sotanghon|lomi|ramen|vermicelli)( |$)/,
+    ],
+    [
+      'bread',
+      /(^| )(bread|pandesal|loaf|bun|buns|roll|rolls|toast|bagel|muffin|croissant|tortilla|pita)( |$)/,
+    ],
+    [
+      'vegetables',
+      /(^| )(tomato|tomatoes|onion|onions|garlic|ginger|potato|potatoes|carrot|carrots|cabbage|pechay|kangkong|eggplant|talong|squash|kalabasa|string bean|string beans|bean|beans|munggo|monggo|sitaw|okra|ampalaya|bitter gourd|gourd|lettuce|celery|broccoli|cauliflower|cucumber|pipino|radish|labanos|beet|spinach|malunggay|saluyot|chili|chilli|bell pepper|corn|mushroom|kabute|leek|shallot|sibuyas|bawang|luya)( |$)/,
+    ],
+    [
+      'snacks',
+      /(^| )(snack|snacks|chip|chips|crisp|crisps|candy|candies|cookie|cookies|biscuit|biscuits|cracker|crackers|peanut|peanuts|nut|nuts|cashew|almond|pili|ice cream|icecream|cereal|oatmeal|granola|popcorn|pretzel|chocolate bar|choco bar|wafer|wafers|marshmallow|gummy|gummies)( |$)/,
+    ],
+    [
+      'drinks',
+      /(^| )(drink|drinks|soft drink|soft drinks|soda|juice|coffee|tea|milk tea|milkshake|smoothie|water|bottled water|sparkling water|chocolate drink|choco drink|energy drink|sports drink|lemonade|iced tea|beverage|milo|nescafe)( |$)/,
+    ],
+    [
+      'fruit',
+      /(^| )(fruit|fruits|apple|apples|banana|bananas|lakatan|mango|mangoes|mangga|calamansi|orange|oranges|dalandan|ponkan|papaya|watermelon|melon|grapes|grape|avocado|abokado|pineapple|pinya|lemon|pear|peach|plum|cherry|cherries|strawberry|strawberries|blueberry|blueberries|dragon fruit|langka|jackfruit|durian|rambutan|lanzones|santol|lychee|kiwi|fruit salad)( |$)/,
+    ],
+    [
+      'dairy',
+      /(^| )(milk|evaporated milk|condensed milk|powdered milk|cheese|butter|margarine|yogurt|yoghurt|cream|sour cream|all purpose cream|kesong puti|dairy|creamer)( |$)/,
+    ],
+    [
+      'rice',
+      /(^| )(rice|bigas|kanin|malagkit|glutinous rice|brown rice|jasmine rice|well milled rice|regular milled rice)( |$)/,
+    ],
+    ['eggs', /(^| )eggs?( |$)|itlog/],
+  ];
+
+  /**
+   * Map an item name to one of the icon categories, or null when nothing
+   * matches (the UI then shows a colored letter circle).
+   */
+  function itemCategory(name) {
+    const key = keyOf(name);
+    if (!key) return null;
+    for (let i = 0; i < ITEM_CATEGORY_RULES.length; i += 1) {
+      if (ITEM_CATEGORY_RULES[i][1].test(key)) return ITEM_CATEGORY_RULES[i][0];
+    }
+    return null;
+  }
+
+  /** First letter/digit for the fallback circle; "?" when there is none. */
+  function fallbackLetter(name) {
+    const text = String(name == null ? '' : name).trim();
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text.charAt(i);
+      if (/[a-z0-9]/i.test(ch)) return ch.toUpperCase();
+    }
+    return '?';
+  }
+
+  /** Stable palette slot (0-5) for the colored fallback circle. */
+  function fallbackColorIndex(name, paletteSize) {
+    const key = keyOf(name);
+    const size = Math.max(1, Math.floor(Number(paletteSize) || 6));
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) {
+      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    }
+    return hash % size;
   }
 
   /**
@@ -243,12 +434,19 @@
     };
   }
 
+  function catalogKeys(item) {
+    if (!item) return [];
+    return [item.name]
+      .concat(item.aliases || [])
+      .map(function (name) { return keyOf(plainName(name)); })
+      .filter(Boolean);
+  }
+
   function daMatch(name, daItems) {
-    const key = keyOf(name);
+    const key = keyOf(plainName(name));
     if (!key || !Array.isArray(daItems)) return null;
     for (const item of daItems) {
-      const keys = [item.name].concat(item.aliases || []).map(keyOf);
-      if (keys.includes(key)) return item;
+      if (catalogKeys(item).includes(key)) return item;
     }
     return null;
   }
@@ -296,7 +494,7 @@
     const storeId = opts.storeId;
     const history = opts.history || [];
     const catalog = opts.catalogItems || opts.daItems || [];
-    const key = keyOf(name);
+    const key = keyOf(plainName(name));
     if (!key) return { price: null, source: null };
 
     const da = daMatch(name, catalog);
@@ -320,7 +518,7 @@
     const points = history
       .filter(function (p) {
         return (
-          (p.key || keyOf(p.name)) === key &&
+          keyOf(plainName(p.key || p.name)) === key &&
           p.price != null &&
           pointMatchesBasis(p, targetBasis, da)
         );
@@ -464,6 +662,36 @@
     };
   }
 
+  /** Total spent on snack-category items this week (trips + checked list items). */
+  function snackWeekTotal(options) {
+    const opts = options || {};
+    const trips = opts.trips || [];
+    const entries = opts.entries || [];
+    const weekStart = opts.weekStart == null ? startOfWeek(Date.now()) : opts.weekStart;
+    let total = 0;
+    for (const trip of trips) {
+      if (!trip || (trip.endedAt || 0) < weekStart) continue;
+      const items = Array.isArray(trip.items) ? trip.items : [];
+      for (const item of items) {
+        if (!item || itemCategory(plainName(item.name)) !== 'snacks') continue;
+        const qty = Number(item.qty) > 0 ? Number(item.qty) : 1;
+        let line = item.lineTotal != null ? Number(item.lineTotal) : null;
+        if (line == null || !isFinite(line)) {
+          const price = item.price != null ? Number(item.price) : null;
+          line = price != null && isFinite(price) ? price * qty : null;
+        }
+        if (line != null && isFinite(line)) total += line;
+      }
+    }
+    for (const entry of entries) {
+      if (!entry || !entry.checked) continue;
+      if (itemCategory(plainName(entry.name)) !== 'snacks') continue;
+      const line = entryLinePrice(entry);
+      if (line != null && isFinite(line)) total += line;
+    }
+    return round2(total);
+  }
+
   function addHistory(history, point, max) {
     const cap = max == null ? 600 : max;
     const next = (history || []).concat([point]);
@@ -473,17 +701,20 @@
     return next.slice(0, cap);
   }
 
-  /** Build a candidate map keyed by normalized item name from history. */
+  /** Build a candidate map keyed by plural-insensitive item key from history. */
   function aggregateHistoryCandidates(history, storeId) {
     const byKey = new Map();
     for (const point of history || []) {
-      const key = point.key || keyOf(point.name);
+      if (!point) continue;
+      const name = plainName(point.name || point.key);
+      const key = keyOf(name);
       if (!key) continue;
       let cand = byKey.get(key);
       if (!cand) {
         cand = {
-          key: key,
-          name: point.name,
+          matchKey: key,
+          key: point.key || keyOf(name),
+          name: name,
           count: 0,
           latestAt: 0,
           hasStore: false,
@@ -492,9 +723,9 @@
         byKey.set(key, cand);
       }
       cand.count += 1;
-      if (point.at > cand.latestAt) {
-        cand.latestAt = point.at;
-        cand.name = point.name;
+      if ((point.at || 0) >= cand.latestAt) {
+        cand.latestAt = point.at || 0;
+        cand.name = name;
       }
       if (point.storeId === storeId) cand.hasStore = true;
     }
@@ -523,11 +754,13 @@
       });
       return {
         key: cand.key,
+        matchKey: cand.matchKey,
         name: cand.name,
         count: cand.count,
         latestAt: cand.latestAt,
         hasStore: cand.hasStore,
         da: cand.da,
+        packSize: catalogItem && catalogItem.packSize ? String(catalogItem.packSize) : null,
         price: est.price,
         source: est.source,
       };
@@ -536,48 +769,60 @@
 
   /**
    * Autocomplete candidates from history + bundled catalog (DA + common staples),
-   * ranked by match quality, same-store use, frequency and recency.
+   * ranked with same-store history first, then match quality, frequency and recency.
    * Excludes keys already on the list.
    */
   function suggest(options) {
     const opts = options || {};
-    const query = keyOf(opts.query);
+    const query = keyOf(plainName(opts.query));
     if (!query) return [];
     const history = opts.history || [];
     const catalog = opts.catalogItems || opts.daItems || [];
     const storeId = opts.storeId;
-    const excludeKeys = opts.excludeKeys || [];
+    const excluded = new Set(
+      (opts.excludeKeys || []).map(function (k) { return keyOf(plainName(k)); })
+    );
     const limit = opts.limit == null ? 6 : opts.limit;
     const now = opts.now == null ? Date.now() : opts.now;
 
     const byKey = aggregateHistoryCandidates(history, storeId);
 
     for (const item of catalog) {
-      const key = keyOf(item.name);
-      if (!key) continue;
-      let cand = byKey.get(key);
-      if (!cand) {
-        cand = {
-          key: key,
-          name: item.name,
-          count: 0,
-          latestAt: 0,
-          hasStore: false,
-          da: null,
-        };
-        byKey.set(key, cand);
+      const keys = catalogKeys(item);
+      if (!keys.length) continue;
+      let matched = false;
+      for (const key of keys) {
+        const existing = byKey.get(key);
+        if (existing) {
+          if (!existing.da) existing.da = item;
+          matched = true;
+        }
       }
-      cand.da = item;
+      if (matched) continue;
+      const clean = plainName(item.name);
+      const key = keyOf(clean);
+      if (!key || byKey.has(key)) continue;
+      byKey.set(key, {
+        matchKey: key,
+        key: key,
+        name: clean,
+        count: 0,
+        latestAt: 0,
+        hasStore: false,
+        da: item,
+      });
     }
 
     const scored = [];
     for (const cand of byKey.values()) {
-      if (excludeKeys.includes(cand.key)) continue;
+      if (excluded.has(cand.matchKey)) continue;
 
       let score = 0;
-      const names = [cand.name].concat(cand.da ? cand.da.aliases || [] : []);
+      const names = [cand.name].concat(
+        cand.da ? [cand.da.name].concat(cand.da.aliases || []) : []
+      );
       for (const name of names) {
-        const key = keyOf(name);
+        const key = keyOf(plainName(name));
         if (!key) continue;
         let s = 0;
         if (key === query) s = 100;
@@ -604,7 +849,8 @@
     }
 
     scored.sort(function (a, b) {
-      return b.score - a.score || a.cand.name.localeCompare(b.cand.name);
+      const storeRank = Number(b.cand.hasStore) - Number(a.cand.hasStore);
+      return storeRank || b.score - a.score || a.cand.name.localeCompare(b.cand.name);
     });
 
     return hydrateSuggestions(
@@ -626,21 +872,24 @@
     if (!history.length) return [];
     const catalog = opts.catalogItems || opts.daItems || [];
     const storeId = opts.storeId;
-    const excludeKeys = opts.excludeKeys || [];
+    const excluded = new Set(
+      (opts.excludeKeys || []).map(function (k) { return keyOf(plainName(k)); })
+    );
     const limit = opts.limit == null ? 5 : opts.limit;
     const now = opts.now == null ? Date.now() : opts.now;
 
     const byKey = aggregateHistoryCandidates(history, storeId);
     const catalogByKey = new Map();
     for (const item of catalog) {
-      const k = keyOf(item.name);
-      if (k) catalogByKey.set(k, item);
+      for (const k of catalogKeys(item)) {
+        if (!catalogByKey.has(k)) catalogByKey.set(k, item);
+      }
     }
 
     const scored = [];
     for (const cand of byKey.values()) {
-      if (excludeKeys.includes(cand.key)) continue;
-      cand.da = catalogByKey.get(cand.key) || null;
+      if (excluded.has(cand.matchKey)) continue;
+      cand.da = catalogByKey.get(cand.matchKey) || null;
       let score = Math.min(cand.count, 12) * 3;
       if (cand.hasStore) score += 10;
       if (cand.latestAt && now - cand.latestAt < 30 * DAY) score += 4;
@@ -648,7 +897,9 @@
     }
 
     scored.sort(function (a, b) {
+      const storeRank = Number(b.cand.hasStore) - Number(a.cand.hasStore);
       return (
+        storeRank ||
         b.score - a.score ||
         b.cand.latestAt - a.cand.latestAt ||
         a.cand.name.localeCompare(b.cand.name)
@@ -746,6 +997,226 @@
     return Math.round((n * from) / to * 1000) / 1000;
   }
 
+  /** Most recent finished trip by endedAt, or null. */
+  function latestTrip(trips) {
+    let latest = null;
+    for (const trip of trips || []) {
+      if (!trip || !(Number(trip.endedAt) > 0)) continue;
+      if (!latest || Number(trip.endedAt) > Number(latest.endedAt)) latest = trip;
+    }
+    return latest;
+  }
+
+  /**
+   * Items to copy from the most recent finished trip for "Buy again".
+   * Skips items already on the list (case/space/plural-insensitive) and keeps
+   * the last paid unit price from that trip.
+   */
+  function buyAgainPlan(options) {
+    const opts = options || {};
+    const trip = latestTrip(opts.trips || []);
+    if (!trip) return { trip: null, items: [] };
+    const existing = new Set();
+    for (const entry of opts.entries || []) {
+      if (!entry) continue;
+      const key = keyOf(plainName(entry.name || entry.key));
+      if (key) existing.add(key);
+    }
+    const seen = new Set();
+    const items = [];
+    for (const raw of trip.items || []) {
+      if (!raw) continue;
+      const name = plainName(raw.name);
+      const key = keyOf(name);
+      if (!key || existing.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      const qtyRaw = Number(raw.qty);
+      const price = raw.price != null && isFinite(Number(raw.price)) ? Number(raw.price) : null;
+      items.push({
+        name: name,
+        key: key,
+        qty: isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1,
+        unit: raw.unit ? String(raw.unit) : null,
+        priceUnit: raw.priceUnit || null,
+        price: price,
+      });
+    }
+    return { trip: trip, items: items };
+  }
+
+  /**
+   * One-time-safe data migration: canonicalize keys, strip unit suffixes from
+   * item names, and merge duplicate entries/packs/units. Every history point is
+   * kept (just re-keyed), so no price history is lost.
+   */
+  function migrateItemData(data) {
+    const src = data || {};
+    let changed = false;
+
+    const history = (Array.isArray(src.history) ? src.history : []).map(function (point) {
+      if (!point || typeof point !== 'object') return point;
+      const name = plainName(point.name);
+      const key = keyOf(name || point.key);
+      if (name !== point.name || key !== point.key) changed = true;
+      return Object.assign({}, point, { name: name, key: key });
+    });
+
+    const entriesIn = Array.isArray(src.entries) ? src.entries : [];
+    const order = [];
+    const groups = new Map();
+    entriesIn.forEach(function (rawEntry) {
+      if (!rawEntry || typeof rawEntry !== 'object') return;
+      const name = plainName(rawEntry.name);
+      const key = keyOf(name);
+      const basis = unitBasisFor(rawEntry.unit, rawEntry.priceUnit) || '';
+      const groupKey = key + '|' + basis;
+      const entry = Object.assign({}, rawEntry, { name: name, key: key });
+      if (name !== rawEntry.name || key !== rawEntry.key) changed = true;
+      const existing = groups.get(groupKey);
+      if (!existing) {
+        groups.set(groupKey, entry);
+        order.push(groupKey);
+        return;
+      }
+      changed = true;
+      const qtyA = Number(existing.qty) > 0 ? Number(existing.qty) : 1;
+      const qtyB = Number(entry.qty) > 0 ? Number(entry.qty) : 1;
+      existing.qty = qtyA + qtyB;
+      if (entry.checked && !existing.checked) {
+        existing.checked = true;
+        if (entry.actual != null) existing.actual = entry.actual;
+      } else if (entry.checked && existing.checked && existing.actual == null && entry.actual != null) {
+        existing.actual = entry.actual;
+      }
+      if (!existing.pack && entry.pack) existing.pack = entry.pack;
+      if (existing.est == null && entry.est != null) {
+        existing.est = entry.est;
+        existing.estSource = entry.estSource;
+      }
+    });
+    const entries = order.map(function (groupKey) { return groups.get(groupKey); });
+
+    const packsIn =
+      src.packs && typeof src.packs === 'object' && !Array.isArray(src.packs) ? src.packs : {};
+    const packs = {};
+    Object.keys(packsIn).forEach(function (rawKey) {
+      const key = keyOf(rawKey);
+      if (!key) return;
+      if (key !== rawKey) changed = true;
+      if (Object.prototype.hasOwnProperty.call(packs, key)) {
+        changed = true;
+        return;
+      }
+      packs[key] = packsIn[rawKey];
+    });
+
+    const unitsIn =
+      src.units && typeof src.units === 'object' && !Array.isArray(src.units) ? src.units : {};
+    const units = {};
+    Object.keys(unitsIn).forEach(function (storeId) {
+      const byKey = unitsIn[storeId];
+      if (!byKey || typeof byKey !== 'object' || Array.isArray(byKey)) return;
+      const clean = {};
+      Object.keys(byKey).forEach(function (rawKey) {
+        const key = keyOf(rawKey);
+        if (!key) return;
+        if (key !== rawKey) changed = true;
+        if (Object.prototype.hasOwnProperty.call(clean, key)) {
+          changed = true;
+          return;
+        }
+        clean[key] = byKey[rawKey];
+      });
+      units[storeId] = clean;
+    });
+
+    return {
+      history: history,
+      entries: entries,
+      packs: packs,
+      units: units,
+      changed: changed,
+    };
+  }
+
+  /**
+   * Apply a row-level price edit. Defaults to the safer "today" mode so one tap
+   * or one typed value never overwrites the saved normal price. Returns the
+   * updated entry copy and an optional history point for "normal" mode.
+   */
+  function rowPriceEdit(entry, price, options) {
+    const opts = options || {};
+    const now = opts.now == null ? Date.now() : opts.now;
+    const mode = opts.mode === 'normal' ? 'normal' : 'today';
+    const storeId = opts.storeId || null;
+    const next = Object.assign({}, entry);
+    if (entry && entry.checked) {
+      next.actual = price;
+    } else if (entry) {
+      next.est = price;
+      if (price == null) next.estSource = null;
+      else if (mode === 'normal') {
+        next.estSource = { type: 'store', at: now, storeId: storeId };
+      } else {
+        next.estSource = { type: 'today', at: now };
+      }
+    }
+    const historyPoint =
+      price != null && mode === 'normal' && entry && !entry.checked
+        ? {
+            name: plainName(entry.name),
+            key: keyOf(plainName(entry.name)),
+            storeId: storeId,
+            price: price,
+            unitBasis: unitBasisFor(entry.unit, entry.priceUnit),
+            source: 'manual',
+            at: now,
+          }
+        : null;
+    return { entry: next, historyPoint: historyPoint, mode: mode };
+  }
+
+  /** Step a price by delta, never below zero, rounded to decimals places. */
+  function stepPrice(current, delta, decimals) {
+    const places = decimals == null ? 2 : Math.max(0, Math.min(6, decimals));
+    const base = current == null || !isFinite(Number(current)) ? 0 : Number(current);
+    const factor = Math.pow(10, places);
+    const next = Math.round((base + Number(delta)) * factor) / factor;
+    return next < 0 ? 0 : next;
+  }
+
+  function buildBackup(state, exportedAt) {
+    return {
+      app: 'grocery-list',
+      version: 1,
+      exportedAt: exportedAt || new Date().toISOString(),
+      data: state,
+    };
+  }
+
+  function parseBackup(text) {
+    let parsed;
+    try {
+      parsed = JSON.parse(String(text));
+    } catch (err) {
+      throw new Error('Not a grocery backup');
+    }
+    const data = parsed && parsed.data ? parsed.data : parsed;
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      (!data.list && !data.history && !data.trips && !data.stores)
+    ) {
+      throw new Error('Not a grocery backup');
+    }
+    return {
+      app: 'grocery-list',
+      version: parsed && parsed.version ? parsed.version : 1,
+      exportedAt: parsed && parsed.exportedAt ? parsed.exportedAt : null,
+      data: data,
+    };
+  }
+
   function round2(n) {
     return Math.round(Number(n) * 100) / 100;
   }
@@ -755,6 +1226,13 @@
     STALE_DAYS: STALE_DAYS,
     norm: norm,
     keyOf: keyOf,
+    plainName: plainName,
+    catalogSourceLabel: catalogSourceLabel,
+    formatDate: formatDate,
+    suggestionMetaText: suggestionMetaText,
+    itemCategory: itemCategory,
+    fallbackLetter: fallbackLetter,
+    fallbackColorIndex: fallbackColorIndex,
     parsePrice: parsePrice,
     formatPeso: formatPeso,
     relativeAge: relativeAge,
@@ -766,9 +1244,17 @@
     entryLinePrice: entryLinePrice,
     totals: totals,
     weekTotals: weekTotals,
+    snackWeekTotal: snackWeekTotal,
     addHistory: addHistory,
     suggest: suggest,
     frequentSuggestions: frequentSuggestions,
+    latestTrip: latestTrip,
+    buyAgainPlan: buyAgainPlan,
+    migrateItemData: migrateItemData,
+    rowPriceEdit: rowPriceEdit,
+    stepPrice: stepPrice,
+    buildBackup: buildBackup,
+    parseBackup: parseBackup,
     costPerMeal: costPerMeal,
     mealCostForEntry: mealCostForEntry,
     isPieceUnit: isPieceUnit,

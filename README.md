@@ -47,30 +47,47 @@ works but cannot install or cache offline.
   price. Per-kg, per-100g, per-piece, and per-pack prices are stored separately.
 - **A bigger everyday catalog**: 32 DA raw goods plus 64 packaged/student/toiletry
   staples (hotdogs, canned goods, noodles, bread, coffee, frozen food, soap,
-  toothpaste, detergent, and more). Common items are labeled “Typical price · NCR”.
+  toothpaste, detergent, and more). Every bundled catalog price is labeled
+  **Rough estimate**, and packaged items show their pack size (for example `500g`) in
+  suggestion subtitles.
+- **Plain, forgiving item names**: names are stored without unit suffixes such as
+  `(per pack)` or `(kg)`. Matching ignores case, extra spaces, and simple plurals, so
+  `Hotdog`, `hotdogs`, and `HOTDOG ` share one item, one price history, and one saved
+  unit/pack. A one-time migration merges existing duplicates without dropping any
+  price-history points.
 - Autocomplete ranks her own price history first, then the catalogs, and shows frequent
-  history items when focusing an empty add box. Adding an unbought item that is already
+  history items when focusing an empty add box. Same-store suggestions show
+  **Last paid · date** and rank first; adding an unbought item that is already
   on the list increments its quantity instead of creating a duplicate.
 - Store picker with add, rename, and delete store. New items estimate from the selected
   store’s prices.
 - Max/safe estimates, freshest source first:
   1. her most recent price for the item at this store;
   2. otherwise the highest of her last 3 prices for the item;
-  3. otherwise the top of the bundled DA NCR range for raw goods;
-  4. otherwise a typical NCR supermarket price for packaged staples;
+  3. otherwise the top of the bundled rough range for raw goods;
+  4. otherwise a rough bundled estimate for packaged staples;
   5. otherwise blank, with “unpriced” shown.
   Lookups stay within the chosen basis (per kg, per 100g, per piece, or per pack), so a
   per-piece price is never reused as a per-kg or per-pack estimate.
 - Every price has a short **Estimate** note with an info tap. The full source and age
-  (for example “your price · SM Markets · 3 days ago”, “DA estimate · NCR”, or
-  “Typical price · NCR”) are one tap away. Prices 30+ days old are marked visually as
+  (for example “your price · SM Markets · 3 days ago”, or the bundled
+  **Rough estimate** note) are one tap away. Prices 30+ days old are marked visually as
   stale.
 - Price editor with a visible numeric field, −5 / −1 / +1 / +5, and tap-to-type.
   Changing an unchecked price offers **Just today** or **Save as new normal**.
+- **Row-level price editing**: tap the price on a list row to edit it inline without
+  opening the edit sheet. Small −/+ buttons or typing commit in one action as
+  **Just today** by default; **Save as new normal** is an explicit opt-in. Checked
+  items update their actual price.
 - Check items off to lock the actual unit price. Unchecking turns it back into the
   estimate. A **Move bought down** toggle lets you keep remaining items at the top.
 - Running totals: spent this trip, “up to ₱X more”, and the week against the weekly
-  budget with a progress bar. Over-budget is stated plainly, without scolding.
+  budget with a progress bar. Over-budget is stated plainly, without scolding. The
+  budget sheet also shows one line, **Snacks this week: ₱X**, using the existing snack
+  category (no separate snack budget or screen).
+- **Buy again**: when a finished trip exists, the list screen shows a one-tap
+  **Buy again** button that copies items from the most recent trip using the last paid
+  prices and skips items already on the list (no confirmation or setup).
 - Optional meal cost: choose whether the price is for **one piece** or **one pack**,
   then enter pieces per pack and pieces per meal. This works for any item: eggs,
   pandesal, vegetables sold by piece, or pack-priced hotdogs. Per-piece pricing
@@ -85,11 +102,16 @@ works but cannot install or cache offline.
   with one-tap removal (with Undo) for erroneous price points. Items priced by weight,
   piece, or native pack show separate trend cards (for example “Tomatoes · per pc”).
 - **Backup**: export/share a plain JSON file and import it later. Import asks for
-  confirmation and replaces all app data.
+  confirmation and replaces all app data; the export → clear site data → import round
+  trip restores items, prices, stores, units, budget, and trip history.
 - **Light mode is the default** for bright stores and palengke glare. Dark mode is an
   optional Appearance setting.
-- Clean line icons for store, budget, item categories, checkmarks, menu actions, and
-  history.
+- Inline category icons and PWA icons (no network requests, no per-item images).
+  Every list row and autocomplete suggestion shows a simple SVG icon for its keyword
+  category (eggs, meat, hotdog and processed meat, fish, rice, noodles, canned goods,
+  vegetables, fruit, dairy, bread, snacks, drinks, condiments, or household). Unknown
+  items fall back to a colored letter circle. The manifest ships 192, 512, and
+  maskable 512 icons plus the app theme color.
 - Delete with Undo, move up/down, clear list.
 - “Done shopping” is the single primary action below the list. It saves bought prices,
   archives the trip, and starts a fresh list; unbought items can carry over.
@@ -98,20 +120,20 @@ works but cannot install or cache offline.
 ## What is deliberately not here yet
 
 Phase 2–4 from the architecture doc: receipt photos/OCR, backend, spreadsheet import,
-daily allowance smoothing, snacks, cheaper swaps, and AI meal suggestions. The native
+daily allowance smoothing, a separate snack budget or snack screen, cheaper swaps, and AI meal suggestions. The native
 Kotlin/Compose/Room app has not been started. Backups are manual; there is no automatic
 cloud sync.
 
 ## Updating the catalogs
 
-- `js/da-prices.js` — 32 raw goods with low/high NCR ranges, labeled DA.
-- `js/common-items.js` — 64 packaged/student/toiletry staples, labeled Typical price.
+- `js/da-prices.js` — 32 raw goods with low/high NCR ranges, labeled Rough estimate.
+- `js/common-items.js` — 64 packaged/student/toiletry staples with pack sizes, labeled Rough estimate.
 - Both are **hand-maintained sample data, not live feeds**.
 
 To update:
 
 1. Edit the ranges in `js/da-prices.js` or `js/common-items.js`.
-2. Bump `CACHE_VERSION` in `sw.js` (for example `grocery-v21` → `grocery-v22`).
+2. Bump `CACHE_VERSION` in `sw.js` (for example `grocery-v25` → `grocery-v26`).
 3. Reload the app twice so the new service worker and cache take over.
 
 DA only covers NCR raw goods: no brands, no packaged goods, no store-specific prices.
@@ -128,10 +150,13 @@ node --test tests/core.test.js
 They cover price parsing/formatting, week boundaries, staleness checks, estimate
 selection (including the common catalog), quantity line totals, totals, history
 capping, autocomplete and frequent-item ranking, kg/per-100g price and quantity
-conversion, unit-hint parsing, per-piece vs per-kg vs per-pack history isolation, and
+conversion, unit-hint parsing, per-piece vs per-kg vs per-pack history isolation,
 per-piece/per-pack cost per meal for any item (eggs at 12 each / dozen / 1 per meal =
 ₱12 per meal; hotdog packs stay at the pack price; vegetables can choose either
-basis).
+basis), keyword item-category mapping with colored-letter fallbacks, Rough estimate
+labels and pack-size subtitles, last-paid suggestion ranking, plural/case/space
+name matching, one-time duplicate migration, Buy again plans, row price edits,
+snacks-this-week totals, and backup payload round trips (44 tests).
 
 ## Files
 
@@ -146,7 +171,7 @@ js/app.js                  state, rendering, sheets, history, backup, events
 sw.js                      offline app shell (bump CACHE_VERSION on changes)
 manifest.webmanifest       PWA metadata
 icons/                     generated app icons
-tests/core.test.js         32 logic tests
+tests/core.test.js         44 logic tests
 tools/make_icons.py        regenerates the PNG icons
 PROGRESS.md                handoff notes and build status
 ```

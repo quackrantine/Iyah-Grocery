@@ -616,3 +616,420 @@ test('produce switched to pc calculates integer piece line totals', () => {
   assert.equal(t.est, 36);
   assert.equal(t.projected, 66);
 });
+
+test('itemCategory maps keywords to every icon category', () => {
+  const cases = {
+    eggs: ['Eggs (medium)', 'Itlog', 'Egg'],
+    meat: ['Pork kasim', 'Beef brisket', 'Whole chicken', 'Chicken breast'],
+    hotdog: ['Hotdogs (per pack)', 'Longganisa', 'Tocino', 'Ham', 'Chicken nuggets', 'Frozen siomai'],
+    fish: ['Tilapia', 'Bangus (milkfish)', 'Galunggong', 'Squid', 'Shrimp (suahe)'],
+    rice: ['Well-milled rice', 'Regular milled rice', 'Bigas'],
+    noodles: ['Instant noodles', 'Pancit canton', 'Pasta (spaghetti)', 'Bihon'],
+    canned: ['Canned corned beef', 'Canned sardines', 'Canned tuna', 'Canned beans', 'Sardines'],
+    vegetables: ['Tomatoes', 'Red onions', 'Garlic', 'Ginger', 'Potatoes', 'Carrots', 'Cabbage', 'Pechay', 'Kangkong', 'Eggplant', 'Squash', 'String beans', 'Munggo'],
+    fruit: ['Calamansi', 'Bananas (lakatan)', 'Mango', 'Apple', 'Watermelon'],
+    dairy: ['Evaporated milk', 'Condensed milk', 'Powdered milk', 'Cheese', 'Butter', 'Yogurt'],
+    bread: ['Bread loaf', 'Pandesal', 'Burger buns'],
+    snacks: ['Biscuits', 'Crackers', 'Chips', 'Chocolate bar', 'Peanuts', 'Instant oatmeal', 'Cereal', 'Ice cream'],
+    drinks: ['3-in-1 coffee', 'Instant coffee', 'Chocolate drink mix', 'Juice powder', 'Soft drinks', 'Bottled water', 'Milk tea'],
+    condiments: ['Peanut butter', 'Sandwich spread', 'Mayonnaise', 'Ketchup', 'Soy sauce', 'Vinegar', 'Oyster sauce', 'Fish sauce', 'Spaghetti sauce', 'Cooking oil', 'Salt', 'Refined sugar', 'Flour', 'Cornstarch', 'Breading mix'],
+    household: ['Bath soap', 'Shampoo sachet', 'Toothpaste', 'Toothbrush', 'Laundry detergent sachet', 'Fabric conditioner', 'Dishwashing liquid', 'Toilet paper', 'Facial tissue', 'Sanitary pads', 'Alcohol', 'Hand sanitizer', 'Deodorant', 'Dish sponge', 'Garbage bags'],
+  };
+  Object.keys(cases).forEach((category) => {
+    cases[category].forEach((name) => {
+      assert.equal(core.itemCategory(name), category, name);
+    });
+  });
+});
+
+test('itemCategory resolves overlapping keywords and unknown items', () => {
+  // Eggplant is a vegetable, not eggs; bangus/milkfish is fish, not dairy.
+  assert.equal(core.itemCategory('Eggplant'), 'vegetables');
+  assert.equal(core.itemCategory('Bangus (milkfish)'), 'fish');
+  // Egg noodles are noodles, not eggs; graham crackers are snacks, not ham.
+  assert.equal(core.itemCategory('Egg noodles'), 'noodles');
+  assert.equal(core.itemCategory('Graham crackers'), 'snacks');
+  // Sauce and spread keywords beat fish/dairy/noodles/snacks.
+  assert.equal(core.itemCategory('Fish sauce'), 'condiments');
+  assert.equal(core.itemCategory('Peanut butter'), 'condiments');
+  assert.equal(core.itemCategory('Spaghetti sauce'), 'condiments');
+  // Canned goods win over the plain food keyword.
+  assert.equal(core.itemCategory('Canned pineapple'), 'canned');
+  assert.equal(core.itemCategory('Canned tuna'), 'canned');
+  // Unknown or blank items use the letter-circle fallback.
+  assert.equal(core.itemCategory('Mystery widget'), null);
+  assert.equal(core.itemCategory(''), null);
+  assert.equal(core.fallbackLetter('  yema cake'), 'Y');
+  assert.equal(core.fallbackLetter('*special*'), 'S');
+  assert.equal(core.fallbackLetter('   '), '?');
+  assert.equal(core.fallbackColorIndex('Yema cake'), core.fallbackColorIndex('yema cake'));
+  const slot = core.fallbackColorIndex('Yema cake');
+  assert.ok(slot >= 0 && slot <= 5);
+});
+
+/* ---------- Catalog labels, plain names and pack sizes ---------- */
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+function loadCatalogFile(filename, globalName) {
+  const code = fs.readFileSync(path.join(__dirname, '..', 'js', filename), 'utf8');
+  const sandbox = {};
+  sandbox.window = sandbox;
+  new Function('window', code)(sandbox);
+  return sandbox[globalName];
+}
+
+test('catalog labels are Rough estimate and every catalog name is plain', () => {
+  const da = loadCatalogFile('da-prices.js', 'DA_PRICES');
+  const common = loadCatalogFile('common-items.js', 'COMMON_ITEMS');
+  assert.equal(core.catalogSourceLabel('da'), 'Rough estimate');
+  assert.equal(core.catalogSourceLabel('common'), 'Rough estimate');
+  assert.equal(da.label, 'Rough estimate');
+  assert.equal(common.label, 'Rough estimate');
+  assert.ok(da.items.length >= 30);
+  assert.ok(common.items.length >= 60);
+
+  da.items.concat(common.items).forEach((item) => {
+    assert.equal(core.plainName(item.name), item.name, item.name);
+    assert.ok(!/\(\s*per\s+(pack|pc|kg|piece)\s*\)/i.test(item.name), item.name);
+    assert.ok(!/\(\s*(pack|pc|kg|g|ml|l)\s*\)\s*$/i.test(item.name), item.name);
+  });
+  common.items.forEach((item) => {
+    assert.equal(item.source, 'common');
+    assert.ok(typeof item.packSize === 'string' && item.packSize.length > 0, item.name);
+  });
+  // Pack size metadata reaches autocomplete suggestions.
+  const found = core.suggest({
+    query: 'hotdog',
+    history: [],
+    catalogItems: common.items,
+    storeId: 'sm',
+    now: NOW,
+  });
+  assert.equal(found[0].name, 'Hotdogs');
+  assert.equal(found[0].packSize, '500g');
+  assert.equal(core.suggestionMetaText(found[0], NOW), 'Rough estimate · 500g');
+});
+
+test('suggestion subtitle shows last paid with date and same-store items rank first', () => {
+  const catalog = [
+    { name: 'Hotdogs', aliases: ['hotdog'], unit: 'pack', packSize: '500g', high: 190, source: 'common' },
+    { name: 'Hotdog bun', aliases: ['bun'], unit: 'pack', packSize: '6 pcs', high: 45, source: 'common' },
+  ];
+  const history = [
+    { name: 'Hotdogs', key: 'hotdog', storeId: 'pal', price: 200, at: NOW - 9 * core.DAY },
+    { name: 'Hotdogs', key: 'hotdog', storeId: 'sm', price: 175, at: NOW - 2 * core.DAY },
+  ];
+  const results = core.suggest({
+    query: 'hot',
+    history,
+    catalogItems: catalog,
+    storeId: 'sm',
+    now: NOW,
+  });
+  assert.equal(results[0].name, 'Hotdogs');
+  assert.equal(results[0].hasStore, true);
+  assert.equal(results[0].price, 175);
+  assert.equal(results[0].source.type, 'store');
+  assert.equal(results[0].packSize, '500g');
+  const meta = core.suggestionMetaText(results[0], NOW);
+  assert.ok(meta.startsWith('Last paid · '), meta);
+  assert.ok(meta.includes(core.formatDate(NOW - 2 * core.DAY)), meta);
+  assert.ok(meta.includes('500g'), meta);
+
+  // With no same-store history the subtitle is still the rough estimate + pack size.
+  const noStore = core.suggest({
+    query: 'hot',
+    history: history.filter((p) => p.storeId !== 'sm'),
+    catalogItems: catalog,
+    storeId: 'sm',
+    now: NOW,
+  });
+  assert.equal(noStore[0].source.type, 'high');
+  assert.ok(core.suggestionMetaText(noStore[0], NOW).includes('500g'));
+});
+
+/* ---------- Name hygiene and one-time migration ---------- */
+
+test('keyOf ignores case, extra spaces and simple plurals', () => {
+  assert.equal(core.keyOf('Hotdog'), 'hotdog');
+  assert.equal(core.keyOf('hotdogs'), 'hotdog');
+  assert.equal(core.keyOf('HOTDOG '), 'hotdog');
+  assert.equal(core.keyOf('  Hot   Dogs  '), 'hot dog');
+  assert.equal(core.keyOf('Tomatoes'), core.keyOf('tomato'));
+  assert.equal(core.keyOf('Cookies'), core.keyOf('Cookie'));
+  assert.equal(core.keyOf('Shoes'), 'shoe');
+  assert.equal(core.keyOf('Glass'), 'glass');
+  assert.equal(core.keyOf('Bigas'), 'bigas');
+  assert.equal(core.keyOf('Patis'), 'patis');
+  assert.equal(core.keyOf('Eggs'), 'egg');
+  assert.equal(core.keyOf('Noodles'), 'noodle');
+});
+
+test('plainName strips unit suffixes but keeps descriptive parentheses', () => {
+  assert.equal(core.plainName('Hotdogs (per pack)'), 'Hotdogs');
+  assert.equal(core.plainName('Laundry detergent (kg)'), 'Laundry detergent');
+  assert.equal(core.plainName('  Rice   (per kg) '), 'Rice');
+  assert.equal(core.plainName('Eggs (medium)'), 'Eggs (medium)');
+  assert.equal(core.plainName('Bangus (milkfish)'), 'Bangus (milkfish)');
+  assert.equal(core.plainName('Pasta (spaghetti)'), 'Pasta (spaghetti)');
+});
+
+test('migrateItemData merges duplicates without losing price history', () => {
+  const input = {
+    history: [
+      { id: 'h1', name: 'Hotdogs (per pack)', key: 'hotdogs per pack', price: 180, at: NOW - 1000 },
+      { id: 'h2', name: 'hotdog', key: 'hotdog', price: 170, at: NOW - 2000 },
+      { id: 'h3', name: 'HOTDOG ', key: 'hotdog ', price: 175, at: NOW - 3000 },
+    ],
+    entries: [
+      { id: 'e1', name: 'Hotdogs (per pack)', key: 'hotdogs per pack', qty: 2, unit: 'pack', priceUnit: null, est: 180, checked: false },
+      { id: 'e2', name: 'hotdog', key: 'hotdog', qty: 1, unit: 'pack', priceUnit: null, est: 170, checked: true, actual: 165 },
+      { id: 'e3', name: 'Hotdogs', key: 'hotdogs', qty: 1, unit: 'pack', priceUnit: 'pc', est: 9, checked: false },
+      { id: 'e4', name: 'hotdog', key: 'hotdog', qty: 2, unit: 'pack', priceUnit: 'pc', est: 10, checked: false },
+    ],
+    packs: {
+      hotdogs: { piecesPerPack: 22, piecesPerMeal: 2, pricedPer: 'pack' },
+      hotdog: { piecesPerPack: 22, piecesPerMeal: 2, pricedPer: 'pack' },
+    },
+    units: {
+      sm: { hotdogs: 'pack', hotdog: 'pc' },
+    },
+  };
+  const migrated = core.migrateItemData(input);
+  assert.equal(migrated.changed, true);
+
+  // Every history point is kept, just re-keyed and renamed.
+  assert.equal(migrated.history.length, 3);
+  assert.deepEqual(migrated.history.map((p) => p.id).sort(), ['h1', 'h2', 'h3']);
+  migrated.history.forEach((point) => {
+    assert.equal(point.key, 'hotdog');
+    assert.equal(point.name, point.name.replace(/\s*\(per pack\)\s*$/i, ''));
+    assert.ok(point.price > 0);
+  });
+  assert.deepEqual(migrated.history.map((p) => p.price).sort((a, b) => a - b), [170, 175, 180]);
+
+  // Entries merge per item + basis; the pack entry keeps both quantities.
+  assert.equal(migrated.entries.length, 2);
+  const packEntry = migrated.entries.find((e) => core.unitBasisFor(e.unit, e.priceUnit) === null);
+  const pcEntry = migrated.entries.find((e) => core.unitBasisFor(e.unit, e.priceUnit) === 'pc');
+  assert.equal(packEntry.name, 'Hotdogs');
+  assert.equal(packEntry.key, 'hotdog');
+  assert.equal(packEntry.qty, 3);
+  assert.equal(packEntry.checked, true);
+  assert.equal(packEntry.actual, 165);
+  assert.equal(pcEntry.qty, 3);
+  assert.equal(pcEntry.key, 'hotdog');
+
+  assert.deepEqual(Object.keys(migrated.packs), ['hotdog']);
+  assert.deepEqual(Object.keys(migrated.units.sm), ['hotdog']);
+
+  // Running it again changes nothing.
+  const again = core.migrateItemData(migrated);
+  assert.equal(again.changed, false);
+  assert.equal(again.history.length, 3);
+  assert.equal(again.entries.length, 2);
+});
+
+/* ---------- Buy again ---------- */
+
+test('buyAgainPlan copies the latest trip with last paid prices and skips existing items', () => {
+  const trips = [
+    { id: 'old', endedAt: NOW - 30 * core.DAY, items: [{ name: 'Rice', qty: 1, price: 40 }] },
+    {
+      id: 'latest',
+      endedAt: NOW,
+      storeId: 'sm',
+      items: [
+        { name: 'Hotdogs', qty: 2, price: 180, unit: 'pack', priceUnit: null },
+        { name: 'Chips', qty: 1, price: 30, unit: 'pack', priceUnit: null },
+        { name: 'Rice', qty: 1, price: 50, unit: 'kg', priceUnit: 'kg' },
+        { name: 'hotdog', qty: 1, price: 170, unit: 'pack', priceUnit: null },
+      ],
+    },
+  ];
+  assert.equal(core.latestTrip(trips).id, 'latest');
+
+  const plan = core.buyAgainPlan({
+    trips,
+    entries: [
+      { name: 'rice', key: 'rice' },
+      { name: 'CHIPS', key: 'chip' },
+    ],
+  });
+  assert.equal(plan.trip.id, 'latest');
+  assert.equal(plan.items.length, 1);
+  assert.equal(plan.items[0].name, 'Hotdogs');
+  assert.equal(plan.items[0].key, 'hotdog');
+  assert.equal(plan.items[0].price, 180);
+  assert.equal(plan.items[0].qty, 2);
+  assert.equal(plan.items[0].unit, 'pack');
+
+  // Empty list: all distinct items from the last trip are planned, no duplicates.
+  const all = core.buyAgainPlan({ trips: trips.slice().reverse(), entries: [] });
+  assert.deepEqual(all.items.map((i) => i.name), ['Hotdogs', 'Chips', 'Rice']);
+  assert.deepEqual(all.items.map((i) => i.price), [180, 30, 50]);
+
+  assert.equal(core.buyAgainPlan({ trips: [], entries: [] }).trip, null);
+  assert.equal(core.buyAgainPlan({ trips: [], entries: [] }).items.length, 0);
+});
+
+/* ---------- Row-level price editing ---------- */
+
+test('rowPriceEdit defaults to Just today and keeps Save as new normal opt-in', () => {
+  const entry = {
+    id: 'e1',
+    name: 'Hotdogs',
+    key: 'hotdog',
+    unit: 'pack',
+    priceUnit: null,
+    est: 180,
+    estSource: { type: 'da', at: null },
+    actual: null,
+    checked: false,
+  };
+
+  const today = core.rowPriceEdit(entry, 160);
+  assert.equal(today.mode, 'today');
+  assert.equal(today.entry.est, 160);
+  assert.equal(today.entry.estSource.type, 'today');
+  assert.equal(today.historyPoint, null);
+  assert.equal(entry.est, 180, 'original entry is not mutated');
+
+  const normal = core.rowPriceEdit(entry, 160, { mode: 'normal', storeId: 'sm', now: NOW });
+  assert.equal(normal.mode, 'normal');
+  assert.equal(normal.entry.est, 160);
+  assert.deepEqual(normal.entry.estSource, { type: 'store', at: NOW, storeId: 'sm' });
+  assert.deepEqual(normal.historyPoint, {
+    name: 'Hotdogs',
+    key: 'hotdog',
+    storeId: 'sm',
+    price: 160,
+    unitBasis: null,
+    source: 'manual',
+    at: NOW,
+  });
+
+  const weight = core.rowPriceEdit(
+    { name: 'Pork kasim', unit: 'kg', priceUnit: '100g', est: 300, checked: false },
+    340,
+    { mode: 'normal', storeId: 'sm', now: NOW }
+  );
+  assert.equal(weight.historyPoint.unitBasis, 'weight');
+
+  const checked = core.rowPriceEdit(
+    { name: 'Rice', unit: 'kg', priceUnit: 'kg', est: 50, actual: 48, checked: true },
+    52,
+    { mode: 'normal', storeId: 'sm', now: NOW }
+  );
+  assert.equal(checked.entry.actual, 52);
+  assert.equal(checked.entry.est, 50);
+  assert.equal(checked.historyPoint, null);
+
+  const cleared = core.rowPriceEdit(entry, null);
+  assert.equal(cleared.entry.est, null);
+  assert.equal(cleared.entry.estSource, null);
+});
+
+test('stepPrice nudges safely, rounds and never goes negative', () => {
+  assert.equal(core.stepPrice(120, -5, 2), 115);
+  assert.equal(core.stepPrice(120, 1, 2), 121);
+  assert.equal(core.stepPrice(2, -5, 2), 0);
+  assert.equal(core.stepPrice(11.1, 1, 2), 12.1);
+  assert.equal(core.stepPrice(null, 1, 2), 1);
+  assert.equal(core.stepPrice(10, 0.01, 3), 10.01);
+});
+
+/* ---------- Snacks this week ---------- */
+
+test('snackWeekTotal adds snacks from this week only using existing categories', () => {
+  const weekStart = core.startOfWeek(NOW, 1);
+  const trips = [
+    {
+      endedAt: weekStart + 1000,
+      items: [
+        { name: 'Chips', qty: 2, price: 15, lineTotal: 30 },
+        { name: 'Rice', qty: 1, price: 50, lineTotal: 50 },
+        { name: 'Biscuits', qty: 1, price: 20 }, // falls back to price * qty
+      ],
+    },
+    {
+      endedAt: weekStart - 1000,
+      items: [{ name: 'Cookies', qty: 1, price: 99, lineTotal: 99 }],
+    },
+  ];
+  const entries = [
+    { name: 'Chocolate bar', checked: true, actual: 25, qty: 2 },
+    { name: 'Cookies', checked: false, est: 30, qty: 1 },
+    { name: 'Pork kasim', checked: true, actual: 300, qty: 1 },
+  ];
+  assert.equal(
+    core.snackWeekTotal({ trips, entries, weekStart }),
+    30 + 20 + 50
+  );
+  assert.equal(
+    core.snackWeekTotal({ trips: [], entries: [], weekStart }),
+    0
+  );
+});
+
+/* ---------- Backup round trip ---------- */
+
+test('backup payload round-trips list, prices, stores, units, budget and trips', () => {
+  const state = {
+    version: 1,
+    settings: { weekBudget: 1234, storeId: 'pal', theme: 'dark', boughtLast: true },
+    stores: [
+      { id: 'sm', name: 'SM Markets / Savemore' },
+      { id: 'pal', name: 'Puregold' },
+    ],
+    history: [
+      { id: 'h1', name: 'Rice', key: 'rice', storeId: 'pal', price: 52, unitBasis: 'weight', source: 'manual', at: NOW },
+    ],
+    trips: [
+      {
+        id: 't1',
+        storeId: 'pal',
+        startedAt: NOW - 1000,
+        endedAt: NOW,
+        actualTotal: 104,
+        budget: 1234,
+        boughtCount: 1,
+        totalCount: 1,
+        items: [{ name: 'Rice', price: 52, qty: 2, lineTotal: 104, unit: 'kg', priceUnit: 'kg' }],
+      },
+    ],
+    packs: { hotdog: { piecesPerPack: 22, piecesPerMeal: 2, pricedPer: 'pack' } },
+    units: { pal: { rice: '100g', hotdog: 'pack' } },
+    migrations: { nameMerge: true },
+    list: {
+      id: 'l1',
+      storeId: 'pal',
+      createdAt: NOW - 2000,
+      entries: [
+        { id: 'e1', name: 'Eggs', key: 'egg', qty: 12, unit: 'pc', priceUnit: 'pc', est: 9, estSource: { type: 'high' }, actual: null, checked: false, pack: null },
+      ],
+    },
+  };
+  const exported = core.buildBackup(state, '2026-12-18T00:00:00.000Z');
+  assert.equal(exported.app, 'grocery-list');
+  assert.equal(exported.version, 1);
+  assert.equal(exported.exportedAt, '2026-12-18T00:00:00.000Z');
+
+  const text = JSON.stringify(exported);
+  const parsed = core.parseBackup(text);
+  assert.deepEqual(parsed.data, state);
+  assert.equal(parsed.data.settings.weekBudget, 1234);
+  assert.equal(parsed.data.stores.length, 2);
+  assert.deepEqual(parsed.data.units, state.units);
+  assert.equal(parsed.data.trips[0].items[0].price, 52);
+  assert.equal(parsed.data.list.entries[0].est, 9);
+  assert.equal(parsed.data.history.length, 1);
+
+  // Raw state files (without the envelope) are still accepted.
+  assert.deepEqual(core.parseBackup(JSON.stringify(state)).data, state);
+  assert.throws(() => core.parseBackup('not json'), /Not a grocery backup/);
+  assert.throws(() => core.parseBackup('{"hello":1}'), /Not a grocery backup/);
+  assert.throws(() => core.parseBackup('null'), /Not a grocery backup/);
+});

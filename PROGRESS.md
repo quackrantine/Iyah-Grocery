@@ -1,6 +1,6 @@
 # Progress log — Grocery Budget App
 
-Last updated: 2026-11-27 (Phase 1.5 polish + edit sheet unit-chip redesign)
+Last updated: 2026-12-18 (Phase 1.5 feature batch: labels, backup round-trip, Buy again, row price edit, name hygiene, snack total)
 
 This file is the handoff note. If the current AI runs out of context/limits, read this
 first, then `grocery-app-architecture.md` and `README.md`. Keep this file updated.
@@ -24,6 +24,54 @@ Phase 1.5 added:
 - Inline SVG icons for store, budget, item categories, checkmarks, menu actions, history.
 - Trip History screen with receipts, budget comparison, and per-item price trends.
 - JSON export/import backup.
+
+Phase 1.5 feature batch (2026-12-18):
+- **Catalog labels & pack sizes**: every bundled catalog price (DA raw goods and common
+  packaged staples) is labeled **Rough estimate** via `core.catalogSourceLabel`;
+  “Typical price · NCR” and “DA estimate · NCR” are gone from the app. Suggestion
+  subtitles include the catalog `packSize` when available (e.g.
+  “Rough estimate · 500g”).
+- **Suggestions with same-store history**: when the user has price history for an item
+  at the selected store, the suggestion subtitle shows **Last paid · date** (plus pack
+  size) and those suggestions rank first. The add flow is unchanged.
+- **Plain names & plural-insensitive matching**: `core.plainName` strips unit suffixes
+  such as `(per pack)` / `(kg)` from stored names (descriptive parentheses like
+  `Bangus (milkfish)` stay). `core.keyOf` ignores case, accents, punctuation, extra
+  spaces, and simple plurals (`Hotdog`, `hotdogs`, `HOTDOG ` all key to `hotdog`), with
+  an irregular-plural list (tomatoes, cookies, etc.) and keep-singular list (rice,
+  glass, bigas, patis, …). `state.migrations.nameMerge` marks the one-time migration:
+  `core.migrateItemData` merges duplicate entries by item + price basis, merges packs
+  and per-store unit memory, and re-keys every history point without dropping any.
+  The migration runs inside `sanitize()` for existing data and is idempotent.
+- **Buy again**: the list screen shows a **Buy again** button whenever the latest
+  finished trip has items. Tapping it (no confirmation) copies that trip’s items into
+  the current list with the last paid unit prices and store source timestamp, skipping
+  items already on the list (matched with `core.keyOf`). Handled by
+  `core.latestTrip` + `core.buyAgainPlan`.
+- **Inline row price editing**: tapping the price on a list row opens a compact editor
+  inside the row (no edit sheet) with −/+ buttons, a numeric price field, and a
+  Just today / Save as new normal toggle that defaults to **Just today** so a row edit
+  commits in one action without overwriting the saved normal price. Typing + Enter,
+  blur, or tapping the price again commits; Escape closes without saving. Checked
+  items edit their actual price. `core.rowPriceEdit` and `core.stepPrice` implement the
+  logic; weight-display prices convert back to canonical per-kg values.
+- **Snacks this week**: the budget sheet adds one line, `Snacks this week: ₱X`, using
+  existing snack categories from this week’s archived trips and checked list items
+  (`core.snackWeekTotal`). No new screen or separate snack budget.
+- **Backup helpers**: `core.buildBackup` / `core.parseBackup` own the JSON envelope and
+  validation; `exportBackup()` and `openBackupSheet()` use them. Verified in-browser
+  round trip: export → clear site data → reload (fresh defaults) → import file →
+  confirm Replace data → list items, prices, stores, units, budget, price history, and
+  trip history restored, with Buy again visible again.
+- **Done shopping fresh-list fix**: “Start a new list” showed “New list ready” but left
+  every item in place because the keep-unpurchased checkbox defaulted to on even when
+  nothing was marked bought. It now defaults off when no items are bought (fresh empty
+  list), and stays on when a trip is saved so unbought items still carry over.
+- **Clearer check-off affordance**: the category icon button now carries a small
+  visible checkbox-with-tick badge (`.check-badge`), and the list header shows “tap
+  icon to mark bought” until the first item is checked off. Tapping the icon swaps to
+  the green checkmark as before; no extra taps were added to any flow.
+- **Cache**: `CACHE_VERSION = 'grocery-v26'`.
 
 Phase 1.5 polish & bug fixes (2026-11-27):
 - **Visibly stale prices (`isStale`)**: prices 30+ days old are flagged in `core.js`
@@ -51,6 +99,18 @@ Phase 1.5 polish & bug fixes (2026-11-27):
     handles weight hints (`mango g`, `500g mango`, `2 kg rice`) and piece hints
     (`banana pc`, `3 bananas`, `4x banana`, `5 pcs tomatoes`); leaves hyphenated product
     names (`3-in-1 coffee`) intact.
+- **Item category icons + PWA icon set**: `core.itemCategory(name)` maps item names
+  by keyword to 15 icon categories (eggs, meat, hotdog/processed meat, fish, rice,
+  noodles, canned goods, vegetables, fruit, dairy, bread, snacks, drinks, condiments,
+  household). `js/icons.js` adds simple inline SVG paths for hotdog, rice, fruit,
+  dairy, drinks, and condiments (reusing egg, meat, fish, leaf, can, noodles, bread,
+  snack, household). List rows and autocomplete suggestions show the category icon at
+  the left; unknown items show a deterministic colored letter circle, 6 palette slots,
+  from `fallbackLetter`/`fallbackColorIndex`. No network requests and no per-item
+  images, and the add flow is unchanged. `manifest.webmanifest` now has `id`, `lang`,
+  `dir`, and categories, with 192, 512, and maskable 512 icons plus `theme_color`
+  `#f4f2ec`; `index.html` links the SVG favicon, 192 PNG icon, apple touch icon, and
+  theme-color meta.
 - **Edit sheet redesign**: the price is a visible numeric field (tap to type) with one
   tappable **unit chip** beside it. The chip offers **each**, **per kg**, **per 100g**,
   and the item's native **per pack/can** unit. kg↔100g converts price and quantity
@@ -75,13 +135,47 @@ Phase 1.5 polish & bug fixes (2026-11-27):
 - **Backup & storage resilience**: `sanitize()` normalizes `trips` and `packs`,
   `save()` surfaces storage errors via toast, and `exportBackup()` uses native
   `navigator.share` on supported phones before falling back to file download.
-- **Service worker & mobile accessibility**: `sw.js` bumped to `grocery-v22` and
+- **Service worker & mobile accessibility**: `sw.js` bumped to `grocery-v23` at the time (now `grocery-v26`) and
   wraps background network revalidation in `event.waitUntil(...)` synchronously;
   Android back button (`popstate`) closes active sheets/History, `#sheet` traps `Tab`
   focus and uses dynamic `aria-labelledby`, and `#app` sets `aria-hidden` when covered.
 
+What was verified (2026-12-18):
+- 44/44 pure-logic tests pass (`node --test tests/core.test.js`).
+- `node --check` passes on all JS: `js/app.js`, `js/core.js`, `js/common-items.js`,
+  `js/da-prices.js`, `js/icons.js`, `sw.js`, and `tests/core.test.js`.
+- Browser (in-app Chromium at http://127.0.0.1:4173):
+  - “hotdog” suggestion shows Hotdogs, “Rough estimate · 500g”, ₱190; picking and
+    adding creates Hotdogs per pack; adding `HOTDOGS (per pack)` increments the
+    existing row’s quantity instead of duplicating, and the name stays plain.
+  - Inline row edit: tapping the price opens the in-row editor focused with **Just
+    today** selected; typing 175 + Enter sets ₱175 and `estSource.type = 'today'` with
+    no history point; choosing Save as new normal then + creates one history point
+    (Hotdogs, ₱176, SM) and the suggestion then shows
+    “Last paid · Dec 18, 2026 · 500g · per pack” at ₱176.
+  - Buy again: after checking off Hotdogs ₱176 and Chips ₱35 and finishing the trip,
+    Buy again appears; one tap copies both items with last paid prices and store source
+    at the trip end; a second tap leaves the list unchanged and toasts that the items
+    are already on the list.
+  - Budget sheet shows `Snacks this week: ₱35` after that trip (Chips only, this week).
+  - Backup round trip: added Puregold and set budget ₱2,000; exported via
+    **Export backup**, cleared localStorage/sessionStorage/caches/service worker/IDB and
+    reloaded (fresh defaults: 0 rows, Week ₱1,500, SM Markets, Buy again hidden);
+    imported the exported file via **Import backup** → confirmation showed “2 list
+    item(s), 3 price points, and 1 trip(s)” → Replace data restored both list items and
+    prices, stores including Puregold, selected store, budget ₱2,000, unit memory,
+    3 price-history points, and the 1 trip with its 2 items.
+  - Check-off affordance: with items and none bought, the list header reads “tap icon
+    to mark bought” and each row’s icon shows the 18px checkbox badge; tapping marks
+    the row bought (green check icon, badge hidden) and the hint updates.
+  - Done shopping fix: with 0 bought items the keep-unpurchased toggle now defaults
+    off, so “Start a new list” really clears the list (0 rows, empty state, ₱0) while
+    still allowing manual opt-in; with 1 bought and 1 unbought, it defaults on, saves
+    the trip, and carries the unbought item.
+- Service worker v26 registers, caches the 13 shell assets, and reloads offline.
+
 What was verified (2026-11-27):
-- 32/32 pure-logic tests pass (`node --test tests/core.test.js`).
+- 34/34 pure-logic tests passed at that time (now 44/44).
 - `node --check` passes on `js/core.js`, `js/app.js`, `js/da-prices.js`,
   `js/common-items.js`, `js/icons.js`, and `sw.js`.
 - Root bug fixed: `estimateFor` without an explicit `unit`/`priceUnit`/`unitBasis` now
@@ -102,7 +196,8 @@ What was verified (2026-11-27):
 - Meal cost is generic, not egg-specific: the optional section now has a
   **One piece / One pack** price-basis choice. Vegetables, pandesal, eggs, hotdogs,
   or any other item can use either basis; an explicit choice is stored with the item.
-- Catalog autocomplete on a fresh-ish list (“hotdog” → Typical price · NCR ₱190).
+- Catalog autocomplete on a fresh-ish list (“hotdog” → Rough estimate · 500g ₱190;
+  the label was “Typical price · NCR” before the 2026-12-18 relabel).
 - Quantity stepper and line totals (3 × ₱190 = ₱570; line total stays under the quantity).
 - Check-off and finish trip preserve unit price in history and line total in receipts.
 - History Trips tab: 3 items · 5 units, budget ₱2,000, ₱1,359 under; receipt rows show
@@ -144,8 +239,13 @@ What was verified (2026-11-27):
   overflow.
 - Test history was cleared before handoff: fresh app has 0 items, SM store, ₱1,500
   budget, no units/history/trips, light theme.
-- Service worker v22 caches 13 shell assets and controls the page; offline reload with
+- Service worker v23 at the time (now v26) caches 13 shell assets and controls the page; offline reload with
   the empty state verified.
+- Item icons verified in the browser: list rows, autocomplete suggestions, and price
+  trend cards render category SVGs; unknown items render the colored letter circle.
+  All 96 seeded catalog names map to a category; no console errors; PWA icon files
+  are 192×192, 512×512, and 512×512 maskable; manifest parses with the 3 icon entries
+  and `theme_color`.
 
 Browser test data was cleared before handoff. The in-app browser now starts fresh:
 0 list items, SM Markets / Savemore, ₱1,500 weekly budget, no units, no history, no
@@ -168,10 +268,28 @@ Phase 1.5 requests from the user:
 - Add Export/Import backup (listed in the requested secondary menu).
 - Keep Done shopping as the single primary action below the list.
 
+Phase 1.5 feature batch requests (2026-12-18):
+- Relabel bundled catalog prices to “Rough estimate”; show pack size in suggestion
+  subtitles; show “Last paid” with date for the selected store and rank those first;
+  keep the add flow unchanged.
+- Confirm backup export/import both exist and verify an export → clear site data →
+  import round trip restores items, prices, stores, units, budget, trip history.
+- Add one-tap “Buy again” from the most recent finished trip using last paid prices,
+  skipping items already on the list (no confirmation or setup).
+- Row-level price editing on the list (inline, defaults to “Just today” so one action
+  does not overwrite the saved normal price).
+- Plain item names (no unit suffixes) with case/space/plural-insensitive matching and a
+  one-time duplicate merge that keeps all price history.
+- Show one line `Snacks this week: ₱X` on the budget sheet using existing categories;
+  no separate snack budget or screen.
+- Keep feature freeze otherwise: no new required fields and no new taps in add,
+  check-off, or finish-trip flows.
+
 ## 3. Environment facts
 
 - Working dir: `C:\Users\offic\Downloads\GROCERY APP`
-- Not a git repo. No Android SDK, Gradle or adb; native app cannot be built here.
+- Git repo with baseline commit `e0f9cc1` (`Phase 1.5 PWA`); newer work is uncommitted.
+- No Android SDK, Gradle or adb; native app cannot be built here.
 - Java 25, Node v24.14.1, Python 3.13.7, Pillow 12.1.1.
 - Local QA server: `python -m http.server 4173 --bind 127.0.0.1`.
 - Service workers need `http://localhost` or https, not `file://`.
@@ -184,17 +302,17 @@ Phase 1.5 requests from the user:
 index.html                 app shell, header, list, quick add, history screen
 css/styles.css             mobile-first styles, light/dark, icons, history, qty
 js/core.js                 pure logic, UMD (browser + CommonJS)
-js/da-prices.js            32 DA raw-goods sample ranges
-js/common-items.js         64 common packaged/student/toiletry estimates
+js/da-prices.js            32 DA raw-goods sample ranges, labeled Rough estimate
+js/common-items.js         64 common packaged/student/toiletry staples with pack sizes, Rough estimate
 js/icons.js                inline SVG icon set (window.iconSvg)
 js/app.js                  state, localStorage, rendering, sheets, history, backup
-sw.js                      offline app shell; CACHE_VERSION = 'grocery-v22'
+sw.js                      offline app shell; CACHE_VERSION = 'grocery-v26'
 manifest.webmanifest       PWA metadata, light theme colors
 icons/icon-192.png         generated
 icons/icon-512.png         generated
 icons/icon-maskable-512.png generated
 icons/favicon.svg
-tests/core.test.js         32 node:test cases
+tests/core.test.js         44 node:test cases
 tools/make_icons.py        regenerates PNG icons with Pillow
 README.md                  run/install/update/scope notes
 PROGRESS.md                this file
@@ -225,6 +343,7 @@ state = {
   units: {     // chosen price unit per item per store
     [storeId]: { [key]: 'pc' | 'kg' | '100g' | 'pack' }
   },
+  migrations: { nameMerge: true },   // one-time plain-name/duplicate merge done
   list: {
     id, storeId, createdAt,
     entries: [{
@@ -241,7 +360,11 @@ state = {
 ```
 
 History is capped at 600 points. All writes autosave. `sanitize()` on load repairs
-missing/invalid fields, defaults theme to light, and preserves qty.
+missing/invalid fields, defaults theme to light, and preserves qty. Stored names pass
+through `core.plainName` and keys through `core.keyOf` (case/space/plural-insensitive).
+`state.migrations.nameMerge` is set after `core.migrateItemData` runs once on older
+saved data; it merges duplicate entries per item + basis and re-keys every history
+point without dropping any.
 
 Important: `est`/`actual` are **unit** prices in the entry's canonical `unit` (kg for
 weight items), even when the editor displays per 100g. `qty` is also canonical.
@@ -262,8 +385,11 @@ for receipts.
   2. otherwise highest of last 3 history points for the item (any store);
   3. otherwise top of the bundled DA/common catalog range;
   4. otherwise null.
-- Catalog items carry `source: 'da' | 'common'`; `estimateFor` returns that as the
-  source type, and the UI labels it “DA estimate · NCR” or “Typical price · NCR”.
+- Catalog items carry `source: 'da' | 'common'`, `packSize` on common items, and
+  `estimateFor` returns that source type. The UI labels all bundled catalog prices
+  **Rough estimate** (`core.catalogSourceLabel()`); suggestion subtitles add pack size
+  where present. Same-store history suggestions show **Last paid · date** and rank
+  first.
 - `entryPrice` = unit price; `entryLinePrice` = unit × qty; totals use line totals.
 - `isWeightUnit` / `weightGramsPerUnit` detect `kg`, `g`, and `100g`.
   `convertPriceUnit` and `convertQtyUnit` convert between them (₱110/kg ↔ ₱11/100g;
@@ -312,6 +438,26 @@ for receipts.
 - Quantity presets were removed. Quantity uses only the stepper and number box. Piece
   and non-weight quantities stay integer up to 999; weight quantities may be fractional
   (stored as kg) with a canonical cap of 1,000 kg.
+- Name hygiene: `core.plainName` strips unit-suffix parentheses (`(per pack)`, `(kg)`,
+  …) while keeping descriptive ones (`Bangus (milkfish)`). `core.keyOf`/`singularWord`
+  lowercase, strip accents/punctuation/extra spaces, and singularize simple plurals
+  with irregular/keep-singular lists. `core.migrateItemData` is the one-time merge used
+  by `sanitize()`; it never drops history points and is idempotent.
+- `core.suggest`/`frequentSuggestions` carry `packSize`; `core.suggestionMetaText`
+  formats “Last paid · date” (same store) or “Rough estimate” plus pack size.
+- `core.rowPriceEdit(entry, price, { mode, storeId, now })` defaults to `'today'`
+  (sets `est` + `estSource.type='today'`, no history point); `'normal'` sets store
+  source and returns a history point unless the entry is checked. Checked entries edit
+  `actual`. `core.stepPrice` rounds nudges and floors at 0.
+- `core.latestTrip(trips)` picks the newest finished trip (by `endedAt`, or last item);
+  `core.buyAgainPlan({ trips, entries })` returns the trip plus distinct planned items
+  not already on the list, with last paid unit prices.
+- `core.snackWeekTotal({ trips, entries, weekStart })` sums existing-snack-category
+  items from archived trips ended this week plus checked current entries (actual ×
+  qty), using `itemCategory(...) === 'snacks'`.
+- `core.buildBackup(state)` builds `{ app: 'grocery-list', version: 1, exportedAt,
+  data }`; `core.parseBackup(text)` accepts the envelope or a raw state object and
+  throws `Not a grocery backup` otherwise.
 
 ## 7. UI / interaction notes
 
@@ -321,12 +467,21 @@ for receipts.
   total card. Store and budget are edited only from these chips.
 - Total card: actual spent this trip, “+ ₱X” for estimates (or “N unpriced”), week
   spent/budget, left/over, progress bar (green → amber ≥80% → red over).
-- Rows: 44px category-icon checkbox (check icon when bought), name + source/age,
+- Rows: 44px category-icon checkbox (check icon when bought; left icon is an inline
+  category SVG or a colored letter circle for unknown items), name + source/age,
   line-total price chip, 44px menu. Meta shows “×3 · ₱190 each pack · …” or
-  “×12 · ₱12 each · …”.
+  “×12 · ₱12 each · …”. Autocomplete suggestions show the same left icon.
+- Row price editing: tapping the price chip opens an inline strip inside the row
+  (`.row-price-edit`: − button, numeric field, + button, and Just today / Save as new
+  normal toggle defaulting to Just today). Checked rows hide the mode toggle and edit
+  actual. Tapping the price again, Enter, or blur commits; Escape cancels.
+- Buy again: `.list-head` sits above a `.buy-again-btn` button under the list header,
+  visible whenever the latest finished trip has items (even if the list is empty).
 - Quick-add autocomplete preserves source when picking a prefilled suggestion; typing
   a price marks “you typed”. Unit/count hints are parsed before search: “5 pcs
   tomatoes”, “3 bananas”, “4x banana”, “2 kg rice”, “500g potatoes”, “banana pc”.
+  Suggestion subtitles show pack size and “Last paid · date” when the selected store
+  has history.
 - Editor sheet: name; a price row with a visible numeric input and one unit chip
   (each / per kg / per 100g / per pack); ±5/±1 steps; a short **Estimate** note with an
   info tap for the full source text; quantity block (stepper, number box, live line
@@ -340,7 +495,7 @@ for receipts.
   Trips show date/time, store, total, budget result, receipt details. Price trends show
   latest price, delta, sparkline, and price points.
 - Delete shows an Undo toast (6 s). Backup import asks for confirmation and replaces
-  all data.
+  all data. The budget sheet includes one `Snacks this week: ₱X` line (`.snack-total`).
 - Icons are static inline SVG from `js/icons.js`; user text is never inserted as HTML.
 - PWA install prompt is captured and offered in the menu when available.
 - Light is default regardless of OS preference; dark is explicit.
@@ -355,6 +510,11 @@ python -m http.server 4173
 
 Phone (same Wi-Fi): `http://<PC-IPv4>:4173`, Chrome → Add to Home screen.
 
+- Tests: `node --test tests/core.test.js` → 44 tests pass; `node --check` passes on
+  `js/app.js`, `js/core.js`, `js/common-items.js`, `js/da-prices.js`, `js/icons.js`,
+  `sw.js`, and `tests/core.test.js`. Browser storage was cleared at handoff; server
+  stopped and test tab closed.
+
 Tests:
 
 ```powershell
@@ -363,7 +523,7 @@ node --test tests/core.test.js
 
 Manual checklist (all passed in the last session):
 - [x] Add unpriced item → “no price yet”, total grows with estimates.
-- [x] Add “hotdog” → Typical price · NCR ₱190.
+- [x] Add “hotdog” → Rough estimate · 500g ₱190.
 - [x] Add “rice” → DA “Well-milled rice” suggestion, ₱58 top-of-range.
 - [x] Add typed price.
 - [x] Quantity stepper + number box; presets removed; live line total under the quantity; trip/week totals scale.
@@ -384,23 +544,31 @@ Manual checklist (all passed in the last session):
 - [x] Finish trip; history/trip archive; fresh list; units count.
 - [x] History Trips: budget vs spent, receipt with qty × unit.
 - [x] History Price trends: latest, delta, sparkline, points.
+- [x] Done shopping: no bought items + Start a new list clears the list (keep toggle defaults off); bought + unbought saves trip and carries the unbought item (keep toggle defaults on).
 - [x] Export backup; import backup with confirmation; restore original.
+- [x] Backup round trip 2026-12-18: export → clear site data (storage/caches/SW) → reload fresh → import restores items, prices, stores, units, budget, history, trips.
+- [x] Buy again copies last trip’s items at last paid prices, skips existing items, no confirmation.
+- [x] Inline row price edit: tap price, type/±, Enter/blur/tap commits as Just today; Save as new normal creates one history point; checked rows edit actual.
+- [x] Name hygiene: plain display names, plural/case/space-insensitive keys, `HOTDOGS (per pack)` merges with an existing Hotdogs row.
+- [x] Suggestions: pack size in subtitle, same-store “Last paid · date” ranked first.
+- [x] Budget sheet shows `Snacks this week: ₱X` from this week’s snacks.
 - [x] Light default, dark toggle, theme-color meta.
 - [x] Reload persistence.
-- [x] Offline reload with the HTTP server stopped (v22 cache verified).
+- [x] Offline reload with the HTTP server stopped (v26 cache with 13 shell assets verified).
 - [x] 360×640 and 320×568: price input + unit chip on one row; no horizontal scroll; 44px targets.
 
 ## 9. Known limitations / not done yet
 
-- No receipt photo/OCR, backend, spreadsheet import, daily allowance smoothing, snack
-  budget, cheaper swaps, or AI meal help (Phases 2–4).
+- No receipt photo/OCR, backend, spreadsheet import, daily allowance smoothing, a
+  separate snack budget/screen, cheaper swaps, or AI meal help (Phases 2–4).
 - No automatic cloud backup; export/import is manual JSON.
 - DA and common prices are approximate bundled samples, not live or store-specific.
 - Single-device only. No accounts or sync.
 - PWA install/offline requires serving over http(s); `file://` works but is not
   installable.
 - History is capped at 52 trips and 600 price points.
-- `sw.js` (`grocery-v22`) uses stale-while-revalidate with synchronous `event.waitUntil`, so after a file change the first reload may show the cached shell while updating in the background, and the second reload shows the new one. Bump `CACHE_VERSION` when shipping.
+- `sw.js` (`grocery-v26`) uses stale-while-revalidate with synchronous `event.waitUntil`, so after a file change the first reload may show the cached shell while updating in the background, and the second reload shows the new one. Bump `CACHE_VERSION` when shipping.
+- If you clear caches while a tab is still controlled by an old service worker, the worker can keep serving from its in-memory registration; close the tab and reopen it (or unregister, close, reopen) to see a clean install with all 13 shell assets cached.
 
 ## 10. Next step if resuming
 
@@ -448,9 +616,26 @@ Manual checklist (all passed in the last session):
   behavior when adding sheets.
 - The theme is set by `data-theme` on `<html>` plus an inline pre-paint script. Do not
   reintroduce `prefers-color-scheme` for the main palette; dark is an explicit setting.
-- The category icon regex deliberately distinguishes “eggs” from “eggplant”
-  (`(^| )eggs?( |$)`).
+- `core.itemCategory(name)` owns the category keyword rules (feature order matters:
+  canned goods, condiments, hotdog, fish, meat, noodles, bread, vegetables, snacks,
+  drinks, fruit, dairy, rice, eggs, household; household is checked first). It
+  deliberately distinguishes “eggs” from “eggplant” and keeps “Spaghetti sauce”,
+  “Fish sauce”, and “Peanut butter” in condiments. Unknown items use the colored letter
+  circle fallback in `itemIcon()`; icons come only from static inline SVG paths in
+  `js/icons.js`.
 - DA/common matching is exact on normalized name/aliases (plus autocomplete prefix
   search). Add aliases rather than fuzzy-matching prices.
-- There is one baseline commit (`Phase 1.5 PWA`); all recent work is uncommitted.
+- Names displayed are `plainName`; item matching keys are `keyOf` (singularized). Use
+  `keyOf` for list/duplicate/history checks, not raw `norm`, so plurals and spacing
+  variants resolve to one item. Run the one-time `migrateItemData` only when
+  `state.migrations.nameMerge` is falsy, and keep every history point when merging.
+- Row price edits default to `'today'`; never persist a normal price/history point
+  without an explicit Save as new normal choice. Checked entries edit `actual`, not
+  `est`, and return no history point.
+- Buy again must stay silent/one-tap: copy latest trip items using last paid unit
+  prices, skip keys already on the list, and never prompt for confirmation.
+- Catalog labels are uniformly “Rough estimate” via `catalogSourceLabel()`; do not
+  reintroduce “Typical price · NCR” or “DA estimate · NCR”. Suggestions show pack size
+  when available.
+- There is one baseline commit (`e0f9cc1`, `Phase 1.5 PWA`); all recent work is uncommitted.
   Check `git diff`/`git status` before committing.
